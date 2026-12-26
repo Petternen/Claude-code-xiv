@@ -85,8 +85,11 @@ Ved lav sikkerhet går appen alltid til manuell justering i stedet for å gjette
    - Beregnet høyde i punktet avviker under 2 m fra Kartverkets punkt-API.
    - Horisonten stemmer med kjente topper: retning innen 0,5° på minst fem kontrollpunkter.
    - Første panorama på under 5 s på 4G. Minst 30 bilder/s på en vanlig mobil.
-2. **Tur og realisme:** trær i full høyde, sol og skygge etter dato, navn på synlige topper, GPX-rute, bruk uten nett.
-   - Et navn vises bare når toppen er synlig fra punktet.
+2. **Tur og realisme:**
+   - **Bygget:** navn med avstand på synlige steder, nordlinje og kompassrose, tre grafikkstiler, skygger, trær og
+     bygninger i målt høyde, og trekartotek for alle kommuner. Alt kan slås av og på.
+   - **Gjenstår:** sol og skygge etter dato, GPX-rute og bruk uten nett.
+   - Et navn vises bare når stedet er synlig fra punktet.
 3. **Foto av kart:** oppretting, automatisk plassering og godkjenning.
    - Median plasseringsfeil under 50 m på minst ti testfoto. Ingen feilplassering uten varsel.
 4. **Finpuss:** animert rundtur, sammenligning av to utsiktspunkter og delbare turer.

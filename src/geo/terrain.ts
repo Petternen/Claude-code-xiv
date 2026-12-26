@@ -39,19 +39,20 @@ export type BBox = [west: number, south: number, east: number, north: number];
 
 export const boundsAround = (x: number, y: number, half: number): BBox => [x - half, y - half, x + half, y + half];
 
-export function elevationUrl(bbox: BBox, size: number): string {
+/** `dtm` is bare ground; `dom` is the surface including trees and buildings. */
+export function elevationUrl(bbox: BBox, size: number, model: 'dtm' | 'dom' = 'dtm'): string {
   const q = new URLSearchParams({
     service: 'WCS',
     version: '1.0.0',
     request: 'GetCoverage',
-    coverage: 'nhm_dtm_topo_25833',
+    coverage: `nhm_${model}_topo_25833`,
     crs: 'EPSG:25833',
     bbox: bbox.join(','),
     width: String(size),
     height: String(size),
     format: 'GeoTIFF',
   });
-  return `https://wcs.geonorge.no/skwms1/wcs.hoyde-dtm-nhm-25833?${q}`;
+  return `https://wcs.geonorge.no/skwms1/wcs.hoyde-${model}-nhm-25833?${q}`;
 }
 
 /** Reads the uncompressed single-band float32 GeoTIFF that Kartverket's WCS returns. */

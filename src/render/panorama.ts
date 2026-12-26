@@ -3,7 +3,8 @@
  * levels. Visibility, earth curvature and atmospheric refraction are exact per column, and the result
  * is an ordinary 360° image, so it displays smoothly even on modest phones.
  */
-import { Cover } from '../geo/landcover';
+import { canopyAt, CANOPY_UNIT, crownMap, HOUSE_MARK } from '../geo/canopy';
+import { classAt, Cover } from '../geo/landcover';
 import { directionProjector, type LatLon } from '../geo/projection';
 import { heightAt, type Level } from '../geo/terrain';
 
@@ -18,7 +19,28 @@ const MIN_PITCH = -90;
 const FINE_FROM = -25;
 const COARSE = 0.4;
 
-export type Style = 'natural' | 'map';
+export type Style = 'natural' | 'digital' | 'map';
+
+export interface Options {
+  eyeHeight: number;
+  style: Style;
+  /** Trees and buildings stand up from the ground at their measured height. */
+  trees: boolean;
+  /** Colours trees by height instead of by species. */
+  treeHeights: boolean;
+}
+
+export const DEFAULTS: Options = { eyeHeight: 1.7, style: 'natural', trees: true, treeHeights: false };
+
+/** Colour scale for tree heights: metres and RGB. */
+export const TREE_SCALE: [number, number, number, number][] = [
+  [0, 68, 40, 120],
+  [6, 52, 96, 160],
+  [12, 34, 150, 138],
+  [18, 110, 196, 88],
+  [24, 250, 220, 60],
+  [30, 240, 110, 50],
+];
 
 export interface CoverImage {
   size: number;
@@ -35,6 +57,9 @@ export interface SceneData {
   /** Same order and extent as `levels`. */
   covers: (CoverImage | null)[];
   maps: (MapImage | null)[];
+  /** Tree and building heights, where loaded. */
+  canopies?: (Uint8Array | null)[];
+  species?: (CoverImage | null)[];
 }
 
 export interface Layout {
@@ -97,7 +122,37 @@ function detail(x: number, y: number, size: number): number {
   return (a * (1 - f) + b + c * f) / 2;
 }
 
-const SUN = { az: 215, el: 40 };
+/** Afternoon sun, low enough for shadows to show the shape of the land. */
+export const SUN = { az: 225, el: 32 };
+const SPECIES_COLOUR: readonly (readonly number[])[] = [
+  [78, 100, 54], // unknown
+  [62, 78, 44], // spruce: dark green
+  [94, 102, 60], // pine: greyer, warmer
+  [122, 134, 60], // broadleaf: light yellow-green
+];
+const HOUSE = [176, 160, 146] as const;
+
+const GAME = {
+  water: [38, 150, 214],
+  snow: [246, 250, 255],
+  cliff: [122, 112, 134],
+  peak: [206, 208, 222],
+  rock: [160, 152, 164],
+  heath: [178, 176, 92],
+  grass: [128, 200, 84],
+  field: [238, 210, 92],
+  town: [226, 188, 160],
+  floor: [96, 158, 72],
+  trees: [
+    [232, 116, 84], // house
+    [28, 122, 88],
+    [84, 142, 70],
+    [156, 204, 64],
+  ],
+  haze: [168, 218, 246],
+} as const;
+export const GAME_HAZE = GAME.haze;
+
 /** Colour of distant air; must match the horizon colour in the display shader. */
 export const HAZE = [186, 207, 227] as const;
 
@@ -136,19 +191,27 @@ export class Panorama {
   private readonly treeline: number;
   private probe?: ReturnType<Panorama['steps']>;
   private readonly out = new Float64Array(3);
+  private readonly crowns: (Uint8Array | null)[] = [];
+  private readonly shadows: (Float32Array | null)[] = [];
+  private readonly style: Style;
+  private readonly trees: boolean;
+  private readonly treeHeights: boolean;
 
   constructor(
     private readonly data: SceneData,
-    eyeHeight: number,
-    private readonly style: Style = 'natural',
+    options: Partial<Options> = {},
   ) {
+    const { eyeHeight, style, trees, treeHeights } = { ...DEFAULTS, ...options };
+    this.style = style;
+    this.trees = trees && !!data.canopies?.some(Boolean);
+    this.treeHeights = treeHeights;
     this.project = directionProjector(data.origin);
     [this.x0, this.y0] = this.project(0, 0);
     this.ground = heightAt(data.levels[0], this.x0, this.y0);
     this.eye = this.ground + eyeHeight;
     let top = -Infinity;
     for (const l of data.levels) for (let i = 0; i < l.heights.length; i++) if (l.heights[i] > top) top = l.heights[i];
-    this.highest = top;
+    this.highest = top + (this.trees ? 50 : 0);
     this.treeline = 1100 - (Math.max(0, data.origin.lat - 61.5) / 9) * 850;
     const [sx, sy] = this.project(SUN.az, 1000);
     const len = Math.hypot(sx - this.x0, sy - this.y0);
@@ -178,17 +241,98 @@ export class Panorama {
     return h + (heightAt(levels[li + 1], x, y) - h) * t;
   }
 
-  private coverAt(x: number, y: number, li: number): number {
-    for (let i = li; i < this.data.covers.length; i++) {
-      const c = this.data.covers[i];
-      const l = this.data.levels[i];
-      if (!c) continue;
-      const s = c.size / (2 * l.half);
-      const px = Math.floor((x - l.west) * s);
-      const py = Math.floor((l.north - y) * s);
-      if (px >= 0 && py >= 0 && px < c.size && py < c.size) return c.classes[py * c.size + px];
+  /** Height of trees and buildings at a position, or 0 when they are off or out of range. */
+  private canopy(x: number, y: number, li: number, d: number): number {
+    const c = this.data.canopies?.[li];
+    if (!this.trees || !c || d < 2) return 0;
+    const l = this.data.levels[li];
+    // Never let the viewer stand inside a trunk.
+    const room = d < 6 ? (d - 2) / 4 : 1;
+    if (this.style !== 'digital' || l.res > 3) {
+      const h = canopyAt(l, c, x, y);
+      if (h < 2 || l.res > 3 || d > 600 || this.crown(x, y, li) === HOUSE_MARK) return h * room;
+      // Branches: the laser grid only knows the crown's outline at 1–2 m, so break its edge up.
+      const f = 1 - d / 600;
+      return h * room * (1 - f * (0.22 * noise(x / 0.45, y / 0.45) + 0.16 * noise(x / 1.1, y / 1.1)));
     }
-    return Cover.Open;
+    if (this.crown(x, y, li) === HOUSE_MARK) return canopyAt(l, c, x, y) * room;
+    // Game look: one clean cone per 5 m cell, as tall as the tallest thing measured in that cell.
+    const cell = 5;
+    const gx = Math.floor(x / cell);
+    const gy = Math.floor(y / cell);
+    let best = 0;
+    const px = x / cell - gx < 0.5 ? -1 : 1;
+    const py = y / cell - gy < 0.5 ? -1 : 1;
+    for (const [i, j] of [[gx, gy], [gx + px, gy], [gx, gy + py], [gx + px, gy + py]]) {
+      const cx = (i + 0.3 + 0.4 * hash(i, j)) * cell;
+      const cy = (j + 0.3 + 0.4 * hash(j, i + 99)) * cell;
+      const tall = Math.max(canopyAt(l, c, cx, cy), canopyAt(l, c, cx + 1.2, cy), canopyAt(l, c, cx - 1.2, cy), canopyAt(l, c, cx, cy + 1.2), canopyAt(l, c, cx, cy - 1.2));
+      if (tall < 2) continue;
+      const reach = Math.min(3, 0.9 + tall * 0.13);
+      const r = Math.hypot(x - cx, y - cy) / reach;
+      if (r < 1) best = Math.max(best, tall * (1 - r));
+    }
+    return best * room;
+  }
+
+  /**
+   * For every cell, the height below which it lies in shadow. Swept once across the level along the
+   * sun's direction, so each cell only looks at its neighbours nearer the sun.
+   */
+  private shadowMap(li: number): Float32Array {
+    const l = this.data.levels[li];
+    const c = this.trees ? this.data.canopies?.[li] : null;
+    const { size: n, heights } = l;
+    const out = new Float32Array(n * n).fill(-1e4);
+    const [sx, sy, sz] = this.sun;
+    const flat = Math.hypot(sx, sy);
+    const alongX = Math.abs(sx) > Math.abs(sy);
+    // Step one cell along the dominant axis towards the sun; grid rows run north to south.
+    const major = alongX ? Math.sign(sx) : -Math.sign(sy);
+    const minor = alongX ? -sy / Math.abs(sx) : sx / Math.abs(sy);
+    const drop = ((l.res * Math.hypot(1, minor)) * sz) / flat;
+    const at = (a: number, b: number) => (alongX ? b * n + a : a * n + b);
+    for (let s = 1; s < n; s++) {
+      const a = major > 0 ? n - 1 - s : s;
+      const from = a + major;
+      for (let b = 0; b < n; b++) {
+        const q = b + minor;
+        const q0 = Math.floor(q);
+        if (q0 < 0 || q0 >= n - 1) continue;
+        const f = q - q0;
+        const i = at(from, q0);
+        const j = at(from, q0 + 1);
+        const top = (k: number) => Math.max(out[k], heights[k] + (c ? c[k] * CANOPY_UNIT : 0));
+        out[at(a, b)] = top(i) * (1 - f) + top(j) * f - drop;
+      }
+    }
+    return out;
+  }
+
+  /** 0 in full sun, 1 in shadow, with a soft edge. */
+  private shadowAt(x: number, y: number, h: number, li: number): number {
+    const m = (this.shadows[li] ??= this.shadowMap(li));
+    const l = this.data.levels[li];
+    const fx = Math.min(l.size - 1.001, Math.max(0, (x - l.west) / l.res - 0.5));
+    const fy = Math.min(l.size - 1.001, Math.max(0, (l.north - y) / l.res - 0.5));
+    const i = (fy | 0) * l.size + (fx | 0);
+    const [ax, ay] = [fx % 1, fy % 1];
+    const s = (m[i] * (1 - ax) + m[i + 1] * ax) * (1 - ay) + (m[i + l.size] * (1 - ax) + m[i + l.size + 1] * ax) * ay;
+    return smooth(0, 0.6 + l.res * 0.25, s - h);
+  }
+
+  private classAt(images: (CoverImage | null)[] | undefined, x: number, y: number, li: number): number {
+    return classAt(this.data.levels, images, x, y, li);
+  }
+
+  private crown(x: number, y: number, li: number): number {
+    const l = this.data.levels[li];
+    const c = this.data.canopies?.[li];
+    if (!c) return 0;
+    const m = (this.crowns[li] ??= crownMap(l, c, (a, b) => this.classAt(this.data.species, a, b, li)));
+    const ix = Math.floor((x - l.west) / l.res);
+    const iy = Math.floor((l.north - y) / l.res);
+    return ix < 0 || iy < 0 || ix >= l.size || iy >= l.size ? 0 : m[iy * l.size + ix];
   }
 
   private mapAt(x: number, y: number, li: number): boolean {
@@ -213,7 +357,8 @@ export class Panorama {
   }
 
   /** Writes the colour of the ground at a position to `this.out`. `sinDown` is the sine of the pitch. */
-  private shade(x: number, y: number, h: number, li: number, d: number, sinDown: number): void {
+  private shade(x: number, y: number, h: number, li: number, d: number, sinDown: number, tree: number): void {
+    if (this.style === 'digital') return this.shadeDigital(x, y, h, li, d, tree);
     const out = this.out;
     const l = this.data.levels[li];
     const e = Math.max(l.res, d * 0.0008);
@@ -224,11 +369,14 @@ export class Panorama {
     const j = Math.min(60, Math.max(3, l.res * 1.5));
     const nx = noise(x / j, y / j) - 0.5;
     const ny = noise(x / j + 91.7, y / j - 37.3) - 0.5;
-    const cover = this.coverAt(x + nx * j, y + ny * j, li);
+    const cover = this.classAt(this.data.covers, x + nx * j, y + ny * j, li);
 
     const slope = Math.sqrt(gx * gx + gy * gy);
     const isMap = this.style === 'map' && this.mapAt(x, y, li);
-    if (!isMap && cover === Cover.Water && slope < 0.25) {
+    const shadow = this.shadowAt(x, y, h + tree, li);
+    if (tree > 1 && !isMap) {
+      this.shadeTree(x, y, li, d, shadow);
+    } else if (!isMap && cover === Cover.Water && slope < 0.25) {
       const f = 0.04 + 0.9 * (1 - Math.min(1, Math.abs(sinDown))) ** 5;
       const ripple = (detail(x, y * 2, Math.max(0.3, d * 0.008)) - 0.5) * 14;
       out[0] = 34 + (150 - 34) * f + ripple;
@@ -244,11 +392,17 @@ export class Panorama {
         gx += (n1 - 0.5) * rough;
         gy += (detail(x + 57, y - 11, fine) - 0.5) * rough;
         switch (cover) {
-          case Cover.Forest:
-            out[0] = 58 + 26 * n2 + 14 * n3;
-            out[1] = 80 + 24 * n2 + 10 * n3;
-            out[2] = 42 + 14 * n2;
+          case Cover.Forest: {
+            if (this.treeHeights || (this.trees && this.data.canopies?.[li])) {
+              // Forest floor between the measured trees.
+              [out[0], out[1], out[2]] = [74 + 22 * n2, 78 + 20 * n2, 44 + 12 * n2];
+              break;
+            }
+            const [r, g, b] = SPECIES_COLOUR[this.classAt(this.data.species, x + nx * j, y + ny * j, li)];
+            const v = 0.75 + 0.5 * n2 + 0.15 * n3;
+            [out[0], out[1], out[2]] = [r * v, g * v, b * v];
             break;
+          }
           case Cover.Glacier:
             out[0] = 232 + 10 * n3;
             out[1] = 239 + 8 * n3;
@@ -271,32 +425,118 @@ export class Panorama {
                 smooth(0.65, 1.25, slope + (n2 - 0.5) * 0.35),
             );
             const v = 0.7 + 0.35 * n2 + 0.25 * n1;
-            out[0] = (128 + 14 * n3) * v * (1 - rock) + (142 + 26 * n1) * rock;
-            out[1] = (128 + 4 * n3) * v * (1 - rock) + (138 + 24 * n1) * rock;
-            out[2] = 76 * v * (1 - rock) + (132 + 22 * n1) * rock;
+            out[0] = (120 + 14 * n3) * v * (1 - rock) + (142 + 26 * n1) * rock;
+            out[1] = (117 + 5 * n3) * v * (1 - rock) + (138 + 24 * n1) * rock;
+            out[2] = 80 * v * (1 - rock) + (132 + 22 * n1) * rock;
           }
         }
       }
       const inv = 1 / Math.sqrt(1 + gx * gx + gy * gy);
       const [sx, sy, sz] = this.sun;
-      const direct = Math.max(0, (-gx * sx - gy * sy + sz) * inv);
+      const direct = Math.max(0, (-gx * sx - gy * sy + sz) * inv) * (1 - 0.92 * shadow);
       const sky = 0.36 + 0.14 * inv;
-      const k = isMap ? 0.45 + 0.75 * direct : 1;
+      const k = isMap ? 0.62 + 0.45 * direct : 1;
       out[0] *= isMap ? k : sky * 0.92 + direct * 1.05;
       out[1] *= isMap ? k : sky + direct * 1.0;
       out[2] *= isMap ? k : sky * 1.14 + direct * 0.9;
     }
-    const air = 1 - Math.exp(-d / (isMap ? 160000 : 75000));
+    this.haze(d, isMap ? 160000 : 75000, HAZE);
+  }
+
+  private haze(d: number, reach: number, colour: readonly number[]): void {
+    const { out } = this;
+    const air = 1 - Math.exp(-d / reach);
     for (let k = 0; k < 3; k++) {
       const v = out[k] > 255 ? 255 : out[k];
-      out[k] = v + (HAZE[k] - v) * air;
+      out[k] = v + (colour[k] - v) * air;
     }
+  }
+
+  /** Colour from the height scale, for trees when "tree heights" is on. */
+  private scaleColour(tall: number): void {
+    const { out } = this;
+    let i = 1;
+    while (i < TREE_SCALE.length - 1 && TREE_SCALE[i][0] < tall) i++;
+    const [a, b] = [TREE_SCALE[i - 1], TREE_SCALE[i]];
+    const f = clamp01((tall - a[0]) / (b[0] - a[0]));
+    for (let k = 0; k < 3; k++) out[k] = a[k + 1] + (b[k + 1] - a[k + 1]) * f;
+  }
+
+  private shadeTree(x: number, y: number, li: number, d: number, shadow: number): void {
+    const { out } = this;
+    const l = this.data.levels[li];
+    const e = Math.max(l.res * 0.7, d * 0.001);
+    const gx = (this.canopy(x + e, y, li, d) - this.canopy(x - e, y, li, d)) / (2 * e);
+    const gy = (this.canopy(x, y + e, li, d) - this.canopy(x, y - e, li, d)) / (2 * e);
+    const crown = this.crown(x, y, li);
+    const house = crown === HOUSE_MARK;
+    if (this.treeHeights && !house) this.scaleColour(crown * CANOPY_UNIT);
+    else {
+      const kind = this.classAt(this.data.species, x, y, li);
+      const c = house ? HOUSE : SPECIES_COLOUR[kind];
+      for (let k = 0; k < 3; k++) out[k] = c[k];
+    }
+    const each = noise(x / 6, y / 6);
+    // Steep canopy sides get a softened normal: foliage scatters light instead of mirroring it.
+    const inv = 1 / Math.sqrt(1 + 0.25 * (gx * gx + gy * gy));
+    const [sx, sy, sz] = this.sun;
+    const direct = Math.max(0, (-0.5 * gx * sx - 0.5 * gy * sy + sz) * inv) * (1 - 0.8 * shadow);
+    const v = house ? 1 : 0.8 + 0.4 * each;
+    const light = 0.42 + 0.95 * direct;
+    out[0] *= v * light;
+    out[1] *= v * light;
+    out[2] *= v * light * 1.04;
+  }
+
+  /** Game look: flat facets, few and strong colours, light in steps. The geometry stays exact. */
+  private shadeDigital(x: number, y: number, h: number, li: number, d: number, tree: number): void {
+    const { out } = this;
+    const s = 2 ** Math.ceil(Math.log2(Math.max(2.5, d * 0.012)));
+    const ix = Math.floor(x / s);
+    const iy = Math.floor(y / s);
+    const upper = x / s - ix + (y / s - iy) > 1 ? 1 : 0;
+    const [ax, ay] = [(ix + upper) * s, (iy + upper) * s];
+    const w = upper ? -s : s;
+    const h0 = this.height(ax, ay, li);
+    const gx = (this.height(ax + w, ay, li) - h0) / w;
+    const gy = (this.height(ax, ay + w, li) - h0) / w;
+    const [cx, cy] = [ax + w / 3, ay + w / 3];
+    const cover = this.classAt(this.data.covers, cx, cy, li);
+    const slope = Math.sqrt(gx * gx + gy * gy);
+    const each = hash(ix * 2 + upper, iy);
+    const crown = tree > 0.6 ? this.crown(x, y, li) : 0;
+    const house = crown === HOUSE_MARK;
+    let c: readonly number[];
+    if (tree > 0.6) {
+      const kind = this.classAt(this.data.species, x, y, li);
+      c = GAME.trees[house ? 0 : kind || (cover === Cover.Urban ? 3 : 1)];
+    } else if (cover === Cover.Water && slope < 0.25) c = GAME.water;
+    else if (cover === Cover.Glacier) c = GAME.snow;
+    else if (slope > 0.95) c = GAME.cliff;
+    else if (cover === Cover.Farmland) c = GAME.field;
+    else if (cover === Cover.Urban) c = GAME.town;
+    else if (cover === Cover.Forest) c = this.trees && this.data.canopies?.[li] ? GAME.floor : GAME.trees[this.classAt(this.data.species, cx, cy, li) || 1];
+    else {
+      const above = h0 - this.treeline + (each - 0.5) * 120;
+      c = above > 1150 ? GAME.peak : above > 750 ? GAME.rock : above > 80 ? GAME.heath : GAME.grass;
+    }
+    if (tree > 0.6 && this.treeHeights && !house) this.scaleColour(crown * CANOPY_UNIT);
+    else [out[0], out[1], out[2]] = c;
+    const inv = 1 / Math.sqrt(1 + gx * gx + gy * gy);
+    const [sx, sy, sz] = this.sun;
+    const water = c === GAME.water;
+    let direct = water ? 0.75 : tree > 0.6 ? 0.45 + 0.5 * Math.min(1, tree / 12) : Math.max(0, (-gx * sx - gy * sy + sz) * inv);
+    direct = Math.round(direct * 4) / 4;
+    direct *= 1 - 0.75 * smooth(0.25, 0.75, this.shadowAt(x, y, h + tree, li));
+    const light = 0.5 + direct * 0.68 + (each - 0.5) * (water || c === GAME.snow ? 0.03 : 0.13);
+    for (let k = 0; k < 3; k++) out[k] *= light;
+    this.haze(d, 90000, GAME.haze);
   }
 
   /** Distances sampled along every ray, with the position on the coarser grid of projected knots. */
   private steps(growth: number) {
     const d: number[] = [];
-    for (let v = 0.4; v < MAX_RANGE; v += Math.max(0.25, v * growth)) d.push(v);
+    for (let v = 0.4; v < MAX_RANGE; v += Math.max(Math.min(0.25, v * 0.02), v * growth)) d.push(v);
     const knots = [0];
     for (let k = 50; k < MAX_RANGE * 1.2; k *= 1.22) knots.push(k);
     const seg = new Uint8Array(d.length);
@@ -316,7 +556,8 @@ export class Panorama {
   private march(
     az: number,
     s: ReturnType<Panorama['steps']>,
-    visit: (t: number, d: number, x: number, y: number, h: number, li: number, adjacent: boolean) => void,
+    visit: (t: number, d: number, x: number, y: number, h: number, li: number, adjacent: boolean, tree: number) => void,
+    trees = this.trees,
   ): void {
     const kx = s.knots.map((k) => this.project(az, k));
     let best = -Infinity;
@@ -334,9 +575,10 @@ export class Panorama {
       li = this.levelAt(x, y, li);
       if (li < 0) break;
       const h = this.height(x, y, li);
-      const t = (h - this.eye) / d - d * DROP;
+      const tree = trees ? this.canopy(x, y, li, d) : 0;
+      const t = (h + tree - this.eye) / d - d * DROP;
       if (t > best) {
-        visit(t, d, x, y, h, li, last === i - 1);
+        visit(t, d, x, y, h, li, last === i - 1, tree);
         best = t;
         last = i;
       }
@@ -379,18 +621,46 @@ export class Panorama {
       col.fill(0);
       let row = 0;
       let [r, g, b] = [0, 0, 0];
-      this.march(((from + c + 0.5) / l.width) * 360, s, (t, d, x, y, h, li, adjacent) => {
+      let reached = 0;
+      const outline = this.style === 'digital' ? l.width / 5000 : 0;
+      /** Darkens the last finished pixels, drawing the edge of whatever stands in front. */
+      const edge = () => {
+        for (let p = Math.max(0, Math.floor(row - outline)); p < row; p++) {
+          const k = 1 - 0.6 * Math.min(1, p + 1 - (row - outline));
+          for (let q = 0; q < 3; q++) col[p * 4 + q] *= k;
+        }
+      };
+      const az = ((from + c + 0.5) / l.width) * 360;
+      const [across, along] = [Math.cos(az / DEG), Math.sin(az / DEG)];
+      let below = 0;
+      this.march(az, s, (t, d, x, y, h, li, adjacent, tree) => {
         const pitch = Math.atan(t) * DEG;
         const end = Math.min(l.rows, rowAt(l, pitch));
         if (end <= row) return;
-        this.shade(x, y, h, li, d, t / Math.sqrt(1 + t * t));
+        this.shade(x, y, h, li, d, t / Math.sqrt(1 + t * t), tree);
+        if (outline && !adjacent && d > reached * 1.12 + 3) edge();
+        reached = d;
         if (!adjacent) [r, g, b] = out;
         const span = end - row;
+        // One step can climb a whole tree, so foliage is drawn per pixel, by height above the ground.
+        const leaves = tree > 1 && this.style === 'natural' && d < 4000 && this.crown(x, y, li) !== HOUSE_MARK;
+        const [u, size] = [x * across - y * along, Math.max(0.1, d * 0.0022)];
+        const from = adjacent ? below : Math.max(t - tree / d, below);
+        below = t;
         for (let p = row | 0; p < end; p++) {
           const lo = p > row ? p : row;
           const hi = p + 1 < end ? p + 1 : end;
           const cov = hi - lo;
           const m = ((lo + hi) / 2 - row) / span;
+          if (leaves) {
+            const z = tree - (1 - m) * (t - from) * d;
+            // Wider than tall, like layers of branches, and darker down among the trunks.
+            const leaf = detail(u / 1.8 + 13 * Math.floor(x / 4), z + y * 0.3, size);
+            const v = (0.45 + 1.15 * leaf) * (0.45 + 0.55 * clamp01(z / Math.min(tree + 2, 11))) * cov;
+            for (let q = 0; q < 3; q++) col[p * 4 + q] += out[q] * v;
+            col[p * 4 + 3] += cov * 255;
+            continue;
+          }
           col[p * 4] += (r + (out[0] - r) * m) * cov;
           col[p * 4 + 1] += (g + (out[1] - g) * m) * cov;
           col[p * 4 + 2] += (b + (out[2] - b) * m) * cov;
@@ -399,6 +669,7 @@ export class Panorama {
         [r, g, b] = out;
         row = end;
       });
+      if (outline) edge();
       for (let p = 0, o = c * 4; p < l.rows; p++, o += w * 4) {
         img[o] = col[p * 4] + 0.5;
         img[o + 1] = col[p * 4 + 1] + 0.5;
@@ -418,7 +689,7 @@ export class Panorama {
       for (let i = 0; i < size; i++, o += 4) {
         const x = l.west + (i + 0.5) * step;
         const y = l.north - (j + 0.5) * step;
-        this.shade(x, y, heightAt(l, x, y), li, 900, -0.7);
+        this.shade(x, y, heightAt(l, x, y), li, 900, -0.7, this.canopy(x, y, li, 900));
         img[o] = this.out[0];
         img[o + 1] = this.out[1];
         img[o + 2] = this.out[2];

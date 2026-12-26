@@ -1,18 +1,25 @@
-import { Panorama, type Layout, type SceneData, type Style } from './panorama';
+import { measureTrees, visiblePlaces, type PlaceRow } from './labels';
+import { Panorama, type Layout, type Options, type SceneData } from './panorama';
 
 export type Request =
   | { type: 'scene'; data: SceneData }
-  | { type: 'horizon'; id: number; eyeHeight: number; count: number }
-  | { type: 'columns'; id: number; eyeHeight: number; style: Style; layout: Layout; from: number; to: number }
-  | { type: 'overhead'; id: number; style: Style; level: number; size: number };
+  | { type: 'horizon'; id: number; options: Options; count: number }
+  | { type: 'columns'; id: number; options: Options; layout: Layout; from: number; to: number }
+  | { type: 'overhead'; id: number; options: Options; level: number; size: number }
+  | { type: 'labels'; id: number; options: Options; places: PlaceRow[] }
+  | { type: 'trees'; id: number };
 
 let data: SceneData | null = null;
 let cached: { key: string; pano: Panorama } | null = null;
 
-function panorama(eyeHeight: number, style: Style): Panorama {
+function scene(): SceneData {
   if (!data) throw new Error('Terrenget er ikke lastet');
-  const key = `${eyeHeight}/${style}`;
-  if (cached?.key !== key) cached = { key, pano: new Panorama(data, eyeHeight, style) };
+  return data;
+}
+
+function panorama(options: Options): Panorama {
+  const key = JSON.stringify(options);
+  if (cached?.key !== key) cached = { key, pano: new Panorama(scene(), options) };
   return cached.pano;
 }
 
@@ -26,13 +33,13 @@ self.onmessage = ({ data: m }: MessageEvent<Request>) => {
     let result: unknown;
     const transfer: Transferable[] = [];
     if (m.type === 'horizon') {
-      const p = panorama(m.eyeHeight, 'natural');
+      const p = panorama(m.options);
       result = { ...p.horizon(m.count), ground: p.ground };
-    } else {
-      const img =
-        m.type === 'columns'
-          ? panorama(m.eyeHeight, m.style).render(m.layout, m.from, m.to)
-          : panorama(1.7, m.style).overhead(m.level, m.size);
+    } else if (m.type === 'labels') result = visiblePlaces(panorama(m.options), scene(), m.places);
+    else if (m.type === 'trees') result = measureTrees(scene());
+    else {
+      const p = panorama(m.options);
+      const img = m.type === 'columns' ? p.render(m.layout, m.from, m.to) : p.overhead(m.level, m.size);
       transfer.push(img.buffer);
       result = img;
     }

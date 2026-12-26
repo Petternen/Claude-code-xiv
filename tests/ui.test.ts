@@ -1,10 +1,11 @@
 import { describe, expect, it } from 'vitest';
 import { DEFAULT_LOOK, fromHash, toHash } from '../src/ui/link';
+import { LAYERS } from '../src/view/overlay';
 import { parseCoordinates, rankPlaces } from '../src/ui/places';
 
 describe('links', () => {
   it('survive a round trip', () => {
-    const v = { at: { lat: 61.63644, lon: 8.31248 }, eyeHeight: 10, look: { az: 230.5, el: -6, fov: 60 }, style: 'map' as const };
+    const v = { at: { lat: 61.63644, lon: 8.31248 }, eyeHeight: 10, look: { az: 230.5, el: -6, fov: 60 }, style: 'map' as const, layers: { ...LAYERS, water: false, treeHeights: true } };
     expect(fromHash(toHash(v))).toEqual(v);
   });
   it('fall back to sensible values when shortened, and reject nonsense', () => {

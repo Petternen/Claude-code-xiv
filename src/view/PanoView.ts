@@ -1,9 +1,14 @@
 /** Shows the rendered panorama full screen: sky, dragging, zooming, motion control and image export. */
-import { HAZE, type Layout } from '../render/panorama';
+import type { Label } from '../render/labels';
+import { GAME_HAZE, HAZE, SUN, type Layout, type Style } from '../render/panorama';
 import type { Sink } from '../render/engine';
 import { orientationBasis, type Basis } from './orientation';
+import { drawGroundRose, drawOverlay, LAYERS, type Frame, type Layers } from './overlay';
 
 const RAD = Math.PI / 180;
+
+const glsl = (c: readonly number[]) => `vec3(${c.map((v) => (v / 255).toFixed(4)).join(',')})`;
+const sunVector = [Math.sin(SUN.az * RAD) * Math.cos(SUN.el * RAD), Math.cos(SUN.az * RAD) * Math.cos(SUN.el * RAD), Math.sin(SUN.el * RAD)];
 
 const VERT = `#version 300 es
 out vec2 uv;
@@ -23,7 +28,58 @@ uniform vec2 halfSize;
 uniform vec3 right, up, forward;
 uniform vec4 layout_; // width, coarse rows, rows, top pitch
 const float PI = 3.14159265358979;
-const vec3 HAZE = vec3(${HAZE.map((v) => (v / 255).toFixed(4)).join(',')});
+const vec3 HAZE = ${glsl(HAZE)};
+const vec3 GAME_HAZE = ${glsl(GAME_HAZE)};
+const vec3 SUN = vec3(${sunVector.map((v) => v.toFixed(5)).join(',')});
+uniform bool digital;
+float hash(vec2 p) {
+  p = fract(p * vec2(0.1031, 0.1030));
+  p += dot(p, p.yx + 33.33);
+  return fract((p.x + p.y) * p.x * 7.13);
+}
+float noise(vec2 p) {
+  vec2 i = floor(p), f = fract(p);
+  f = f * f * (3.0 - 2.0 * f);
+  return mix(mix(hash(i), hash(i + vec2(1, 0)), f.x), mix(hash(i + vec2(0, 1)), hash(i + vec2(1, 1)), f.x), f.y);
+}
+float clouds(vec2 p) {
+  float v = 0.0, a = 0.5;
+  for (int i = 0; i < 5; i++) { v += a * noise(p); p = mat2(1.6, 1.2, -1.2, 1.6) * p; a *= 0.5; }
+  return v;
+}
+vec3 naturalSky(vec3 dir, float s) {
+  vec3 sky = mix(HAZE, vec3(0.45, 0.62, 0.82), smoothstep(0.0, 0.28, s));
+  sky = mix(sky, vec3(0.20, 0.38, 0.66), smoothstep(0.2, 1.0, s));
+  float c = max(0.0, dot(dir, SUN));
+  if (dir.z > 0.01) {
+    // A flat layer of cloud far overhead, thinning out towards the horizon where the air is thick.
+    vec2 p = dir.xy / (dir.z + 0.08) * 0.9;
+    float cover = clouds(p + 3.7);
+    float a = smoothstep(0.48, 0.78, cover) * smoothstep(0.02, 0.22, dir.z);
+    float lit = clamp(0.75 + 1.6 * (cover - clouds(p + 3.7 + SUN.xy * 0.18)), 0.0, 1.0);
+    sky = mix(sky, mix(vec3(0.68, 0.72, 0.78), vec3(1.0, 0.99, 0.96), lit), a * 0.82);
+  }
+  return sky + vec3(1.0, 0.92, 0.78) * (0.15 * pow(c, 10.0) + 0.35 * pow(c, 220.0) + smoothstep(0.99990, 0.99996, c));
+}
+vec3 digitalSky(vec3 dir, float s) {
+  float band = floor(sqrt(s) * 7.0) / 7.0;
+  vec3 sky = mix(GAME_HAZE, vec3(0.16, 0.46, 0.93), band);
+  if (dir.z > 0.0) {
+    // Hard-edged clouds made of a few rounded blobs.
+    float az = atan(dir.x, dir.y) / (2.0 * PI) * 14.0 + 14.0, el = degrees(asin(dir.z));
+    float cell = floor(az);
+    float base = 15.0 + 16.0 * hash(vec2(cell, 4.0));
+    vec2 q = vec2((fract(az) - 0.5) * 25.7 * cos(radians(el)), el - base);
+    if (hash(vec2(cell, 9.0)) > 0.35 && q.y > -1.2) {
+      float r = min(min(length(q) - 3.2, length(q - vec2(3.4, -0.6)) - 2.2), length(q + vec2(3.6, 0.4)) - 2.5);
+      if (r < 0.0) sky = q.y < 0.3 ? vec3(0.86, 0.93, 1.0) : vec3(1.0);
+    }
+  }
+  float c = dot(dir, SUN);
+  if (c > 0.9925) sky = mix(sky, vec3(1.0, 0.93, 0.55), 0.55);
+  if (c > 0.9965) sky = vec3(1.0, 0.95, 0.62);
+  return sky;
+}
 void main() {
   vec3 dir;
   if (equirect) {
@@ -35,11 +91,7 @@ void main() {
   }
   float el = degrees(asin(clamp(dir.z, -1.0, 1.0)));
   float s = clamp(el / 90.0, 0.0, 1.0);
-  vec3 sky = mix(HAZE, vec3(0.42, 0.62, 0.86), smoothstep(0.0, 0.28, s));
-  sky = mix(sky, vec3(0.20, 0.40, 0.72), smoothstep(0.2, 1.0, s));
-  vec3 sun = vec3(sin(radians(215.0)) * cos(radians(40.0)), cos(radians(215.0)) * cos(radians(40.0)), sin(radians(40.0)));
-  float c = max(0.0, dot(dir, sun));
-  sky += vec3(1.0, 0.93, 0.8) * (0.16 * pow(c, 12.0) + 0.35 * pow(c, 220.0) + smoothstep(0.99990, 0.99996, c));
+  vec3 sky = digital ? digitalSky(dir, s) : naturalSky(dir, s);
   vec4 land = vec4(0.0);
   if (ready) {
     float row = el < -25.0 ? (el + 90.0) / 65.0 * layout_.y : layout_.y + (el + 25.0) * layout_.x / 360.0;
@@ -51,6 +103,7 @@ void main() {
 interface Pano {
   texture: WebGLTexture;
   layout: Layout;
+  style: Style;
 }
 
 export interface Look {
@@ -67,6 +120,8 @@ export class PanoView implements Sink {
   static readonly MAX_FOV = 100;
   look: Look = { az: 0, el: -2, fov: 75 };
   onLook: (l: Look) => void = () => {};
+  labels: Label[] = [];
+  layers: Layers = LAYERS;
   onMotionLost: () => void = () => {};
   readonly maxTexture: number;
 
@@ -83,7 +138,10 @@ export class PanoView implements Sink {
   private readonly cleanup = new AbortController();
   private readonly resize: ResizeObserver;
 
-  constructor(private readonly canvas: HTMLCanvasElement) {
+  constructor(
+    private readonly canvas: HTMLCanvasElement,
+    private readonly overlay: HTMLCanvasElement,
+  ) {
     const gl = canvas.getContext('webgl2', { alpha: false, antialias: false, powerPreference: 'high-performance' });
     if (!gl) throw new Error('Nettleseren støtter ikke WebGL 2, som 3D-visningen trenger.');
     this.gl = gl;
@@ -129,12 +187,13 @@ export class PanoView implements Sink {
     this.set({ az });
   }
 
-  begin(layout: Layout, replace: boolean): void {
+  begin(layout: Layout, replace: boolean, style: Style): void {
     const { gl } = this;
     if (this.pending && this.pending !== this.shown) gl.deleteTexture(this.pending.texture);
     const same = this.shown && this.shown.layout.width === layout.width && this.shown.layout.rows === layout.rows;
     if (same) {
-      this.pending = this.shown;
+      this.pending = this.shown!;
+      this.pending.style = style;
       return;
     }
     const texture = gl.createTexture();
@@ -144,7 +203,7 @@ export class PanoView implements Sink {
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.REPEAT);
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
-    this.pending = { texture, layout };
+    this.pending = { texture, layout, style };
     if (replace && !this.shown) this.shown = this.pending;
   }
 
@@ -190,6 +249,7 @@ export class PanoView implements Sink {
     gl.viewport(0, 0, canvas.width, canvas.height);
     const b = this.basis();
     gl.uniform1i(this.at('equirect'), equirect ? 1 : 0);
+    gl.uniform1i(this.at('digital'), this.shown?.style === 'digital' ? 1 : 0);
     gl.uniform1i(this.at('ready'), this.shown ? 1 : 0);
     gl.uniform2fv(this.at('halfSize'), this.halfSize());
     gl.uniform3fv(this.at('right'), b.right);
@@ -201,6 +261,39 @@ export class PanoView implements Sink {
       gl.uniform4f(this.at('layout_'), l.width, l.coarseRows, l.rows, l.topPitch);
     }
     gl.drawArrays(gl.TRIANGLES, 0, 3);
+  }
+
+  /** The names and symbols for the current direction, on a canvas of any size. */
+  private frameFor(width: number, height: number, scale: number, top: number, bottom: number): Frame {
+    const b = this.basis();
+    const [hx, hy] = this.halfSize();
+    return {
+      width,
+      height,
+      scale,
+      top,
+      bottom,
+      heading: this.look.az,
+      project: (az, el) => {
+        const c = Math.cos(el * RAD);
+        const d = [Math.sin(az * RAD) * c, Math.cos(az * RAD) * c, Math.sin(el * RAD)];
+        const dot = (v: readonly number[]) => v[0] * d[0] + v[1] * d[1] + v[2] * d[2];
+        const f = dot(b.forward);
+        if (f < 0.05) return null;
+        return [(dot(b.right) / f / hx + 1) * 0.5 * width, (1 - dot(b.up) / f / hy) * 0.5 * height];
+      },
+    };
+  }
+
+  private drawLabels(): void {
+    const { overlay, canvas } = this;
+    if (overlay.width !== canvas.width) overlay.width = canvas.width;
+    if (overlay.height !== canvas.height) overlay.height = canvas.height;
+    const g = overlay.getContext('2d')!;
+    g.clearRect(0, 0, overlay.width, overlay.height);
+    if (!this.shown) return;
+    const s = canvas.width / Math.max(1, canvas.clientWidth);
+    drawOverlay(g, this.frameFor(canvas.width, canvas.height, s, 66 * s, 104 * s), this.labels, this.layers);
   }
 
   paint = (): void => {
@@ -215,6 +308,7 @@ export class PanoView implements Sink {
         this.spin.el *= 0.93;
       }
       this.draw(false);
+      this.drawLabels();
       this.onLook(this.look);
       if (moving) this.paint();
     });
@@ -359,6 +453,7 @@ export class PanoView implements Sink {
   snapshot(kind: 'view' | 'equirect', credit: string): HTMLCanvasElement {
     const { canvas } = this;
     const [w, h] = [canvas.width, canvas.height];
+    const screenScale = w / Math.max(1, canvas.clientWidth);
     const big = this.maxTexture >= 8192 && !matchMedia('(pointer: coarse)').matches;
     if (kind === 'equirect') {
       canvas.width = big ? 8192 : 4096;
@@ -373,14 +468,24 @@ export class PanoView implements Sink {
     canvas.width = w;
     canvas.height = h;
     this.draw(false);
+    const [W, H] = [out.width, out.height];
+    if (kind === 'view') drawOverlay(g, this.frameFor(W, H, screenScale, 8 * screenScale, 40 * screenScale), this.labels, this.layers);
+    else {
+      const project = (az: number, el: number): [number, number] => [(((az / 360 + 0.5) % 1) + 1) % 1 * W, (0.5 - el / 180) * H];
+      // Pixels per degree are fixed here, so names get the size they would have at a normal zoom.
+      const frame = { width: W, height: H, scale: W / 4600, top: H * 0.2, bottom: H * 0.3, heading: null, project };
+      drawOverlay(g, frame, this.labels, this.layers);
+      if (this.layers.north) drawGroundRose(g, W, H);
+    }
     const size = Math.max(14, Math.round(out.height / (kind === 'view' ? 55 : 110)));
     g.font = `600 ${size}px system-ui, sans-serif`;
+    g.textAlign = 'left';
     g.textBaseline = 'bottom';
     g.shadowColor = 'rgba(0,0,0,.7)';
     g.shadowBlur = size / 3;
     g.fillStyle = '#fff';
     // In a 360° image the bottom edge is the ground at your feet, so the text sits just below eye level.
-    g.fillText(credit, size, kind === 'view' ? out.height - size * 0.8 : out.height * 0.68);
+    g.fillText(credit, size, kind === 'view' ? out.height - size * 0.8 : out.height * 0.73);
     return out;
   }
 

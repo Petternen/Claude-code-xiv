@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type { LatLon } from '../geo/projection';
 import { Engine } from '../render/engine';
-import { DEFAULT_LOOK, fromHash, toHash, type View } from './link';
+import { DEFAULT_LOOK, savedView, fromHash, toHash, type View } from './link';
 import { MapScreen } from './MapScreen';
 import { PanoScreen } from './PanoScreen';
 
@@ -28,7 +28,7 @@ export function App() {
 
   const open = useCallback(
     (at: LatLon) => {
-      const v: View = { at, eyeHeight: 1.7, look: { ...DEFAULT_LOOK }, style: 'natural', fresh: true };
+      const v: View = { at, eyeHeight: 1.7, look: { ...DEFAULT_LOOK }, ...savedView(), fresh: true };
       prepare(at);
       history.pushState(null, '', toHash(v));
       setView(v);

@@ -8,6 +8,7 @@ const PATHS = {
   map: 'M4 6l5-2 6 2 5-2v14l-5 2-6-2-5 2zM9 4v14M15 6v14',
   model: 'M12 3l8 4.5v9L12 21l-8-4.5v-9zM4 7.5l8 4.5 8-4.5M12 12v9',
   height: 'M12 4v16M8 8l4-4 4 4M8 16l4 4 4-4',
+  tree: 'M12 3l5 7h-2.5l4 6H5.5l4-6H7zM12 16v5',
   share: 'M12 15V4M8 7.5L12 4l4 3.5M5 12v8h14v-8',
 } as const;
 

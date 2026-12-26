@@ -1,5 +1,5 @@
 /** Land cover and map images from Kartverket's topographic WMS, aligned with the elevation levels. */
-import type { BBox } from './terrain';
+import type { BBox, Level } from './terrain';
 
 export const enum Cover {
   Open = 0,
@@ -33,6 +33,38 @@ function wms(layers: string, bbox: BBox, size: number): string {
 /** The server draws whichever map series suits the scale, so all of them can be requested at once. */
 export const coverUrl = (bbox: BBox, size: number) => wms(COVER_LAYERS, bbox, size);
 export const mapUrl = (bbox: BBox, size: number) => wms('topo', bbox, size);
+
+export const enum Species {
+  None = 0,
+  Spruce = 1,
+  Pine = 2,
+  Broadleaf = 3,
+}
+
+/** Dominant tree species from NIBIO's forest resource map SR16 (16 m cells, NLOD licence). */
+export function speciesUrl(bbox: BBox, size: number): string {
+  const q = new URLSearchParams({
+    service: 'WMS',
+    version: '1.3.0',
+    request: 'GetMap',
+    crs: 'EPSG:25833',
+    layers: 'SRRTRESLAG',
+    styles: '',
+    format: 'image/png',
+    transparent: 'true',
+    bbox: bbox.join(','),
+    width: String(size),
+    height: String(size),
+  });
+  return `https://wms.nibio.no/cgi-bin/sr16?${q}`;
+}
+
+export function classifySpecies(rgba: Uint8ClampedArray): Uint8Array {
+  const out = new Uint8Array(rgba.length / 4);
+  for (let i = 0, o = 0; i < out.length; i++, o += 4)
+    if (rgba[o + 3] > 127) out[i] = rgba[o] > 230 ? Species.Broadleaf : rgba[o] > 150 ? Species.Pine : Species.Spruce;
+  return out;
+}
 
 const PALETTE: [Cover, number, number, number][] = [
   [Cover.Water, 224, 254, 254],
@@ -91,4 +123,24 @@ function despeckle(src: Uint8Array, size: number): Uint8Array {
     if (patch.length < MIN_GLACIER) for (const i of patch) out[i] = Cover.Open;
   }
   return out;
+}
+
+export interface Classes {
+  size: number;
+  classes: Uint8Array;
+}
+
+/** Looks a position up in the finest class image that covers it, starting at level `from`. */
+export function classAt(levels: Level[], images: (Classes | null)[] | undefined, x: number, y: number, from: number): number {
+  if (!images) return 0;
+  for (let i = from; i < images.length; i++) {
+    const c = images[i];
+    if (!c) continue;
+    const l = levels[i];
+    const s = c.size / (2 * l.half);
+    const ix = Math.floor((x - l.west) * s);
+    const iy = Math.floor((l.north - y) * s);
+    if (ix >= 0 && iy >= 0 && ix < c.size && iy < c.size) return c.classes[iy * c.size + ix];
+  }
+  return 0;
 }

@@ -24,7 +24,7 @@ function scene(f: (x: number, y: number) => number, origin = WEST) {
 
 describe('horizon', () => {
   it('puts a flat sea horizon at the theoretical dip', () => {
-    const { pitch } = new Panorama(scene(() => 0), 100).horizon(8);
+    const { pitch } = new Panorama(scene(() => 0), { eyeHeight: 100 }).horizon(8);
     const dip = -Math.atan(2 * Math.sqrt(100 * DROP)) * (180 / Math.PI);
     for (const p of pitch) expect(p).toBeCloseTo(dip, 2);
   });
@@ -32,7 +32,7 @@ describe('horizon', () => {
   it('shows a far peak in the right direction and height, below its uncorrected angle', () => {
     const target = { lat: 61.95, lon: 6.0 };
     const [px, py] = toUtm33(target.lat, target.lon);
-    const { pitch } = new Panorama(scene((x, y) => Math.max(0, 1800 - Math.hypot(x - px, y - py) * 0.6)), 50).horizon(3600);
+    const { pitch } = new Panorama(scene((x, y) => Math.max(0, 1800 - Math.hypot(x - px, y - py) * 0.6)), { eyeHeight: 50 }).horizon(3600);
     const top = pitch.indexOf(Math.max(...pitch));
     const b = bearing(WEST, target);
     expect(Math.abs((top + 0.5) / 10 - b.az)).toBeLessThan(0.3);
@@ -43,7 +43,7 @@ describe('horizon', () => {
   it('hides terrain behind a nearer ridge', () => {
     const [, y0] = toUtm33(WEST.lat, WEST.lon);
     const ridge = (_x: number, y: number) => (y - y0 > 3000 && y - y0 < 3500 ? 800 : y - y0 > 20000 ? 900 : 0);
-    const { dist } = new Panorama(scene(ridge), 2).horizon(360);
+    const { dist } = new Panorama(scene(ridge), { eyeHeight: 2 }).horizon(360);
     expect(dist[0]).toBeLessThan(5000);
   });
 });
@@ -56,7 +56,7 @@ it('opens towards the far, varied view rather than the nearby hillside', () => {
 });
 
 describe('render', () => {
-  const pano = new Panorama(scene((x, y) => 300 + 200 * Math.sin(x / 900) * Math.cos(y / 700)), 2);
+  const pano = new Panorama(scene((x, y) => 300 + 200 * Math.sin(x / 900) * Math.cos(y / 700)), { eyeHeight: 2 });
   const l = layoutFor(720, 40);
 
   it('is opaque below the skyline and empty above it', () => {

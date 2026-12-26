@@ -4,12 +4,28 @@ import type { Style } from '../render/panorama';
 import { tagAs360 } from '../view/exif360';
 import type { ModelView } from '../view/ModelView';
 import { PanoView } from '../view/PanoView';
+import type { Layers } from '../view/overlay';
 import { Compass } from './Compass';
 import { Icon } from './icons';
-import { toHash, type View } from './link';
+import { saveView, toHash, type View } from './link';
+import { TreePanel } from './TreePanel';
 
 const HEIGHTS = [1.7, 5, 10, 25, 50, 100, 250, 500];
-const CREDIT = '©Kartverket · Laget med Utsikt';
+const CREDIT = '©Kartverket, NIBIO · Laget med Utsikt';
+const STYLES: [Style, string][] = [
+  ['natural', 'Naturtro'],
+  ['digital', 'Digital'],
+  ['map', 'Kart'],
+];
+const TOGGLES: [keyof Layers, string][] = [
+  ['peaks', 'Fjelltopper'],
+  ['water', 'Vann og breer'],
+  ['towns', 'Byer og tettsteder'],
+  ['huts', 'Turisthytter'],
+  ['north', 'Nord'],
+  ['trees', 'Trær'],
+  ['treeHeights', 'Farge etter trehøyde'],
+];
 const format = (h: number) => `${String(h).replace('.', ',')} m`;
 
 interface Props {
@@ -22,16 +38,18 @@ interface Props {
 export function PanoScreen({ engine, view, onClose, onRetry }: Props) {
   const canvas = useRef<HTMLCanvasElement>(null);
   const modelCanvas = useRef<HTMLCanvasElement>(null);
+  const overlay = useRef<HTMLCanvasElement>(null);
   const pano = useRef<PanoView | null>(null);
   const model = useRef<ModelView | null>(null);
   const compass = useRef<(az: number, fov: number) => void>(() => {});
   const [status, setStatus] = useState<Status>({ phase: 'loading', progress: 0, ground: null });
   const [error, setError] = useState('');
   const [style, setStyle] = useState<Style>(view.style);
+  const [layers, setLayers] = useState<Layers>(view.layers);
   const [height, setHeight] = useState(view.eyeHeight);
   const [motion, setMotion] = useState(false);
   const [showModel, setShowModel] = useState(false);
-  const [panel, setPanel] = useState<'height' | 'share' | null>(null);
+  const [panel, setPanel] = useState<'height' | 'share' | 'show' | 'trees' | null>(null);
   const [notice, setNotice] = useState('');
   const [busy, setBusy] = useState(false);
 
@@ -40,23 +58,35 @@ export function PanoScreen({ engine, view, onClose, onRetry }: Props) {
     setTimeout(() => setNotice((n) => (n === s ? '' : n)), 4500);
   }, []);
 
-  const current = useRef({ height, style });
-  current.current = { height, style };
+  const current = useRef({ height, style, layers });
+  current.current = { height, style, layers };
+  const options = () => {
+    const { height: eyeHeight, style: st, layers: l } = current.current;
+    return { eyeHeight, style: st, trees: l.trees, treeHeights: l.trees && l.treeHeights };
+  };
+  const toggle = (key: keyof Layers) =>
+    setLayers((l) => {
+      const next = { ...l, [key]: !l[key] };
+      // Colouring trees by height is meaningless without trees.
+      if (key === 'treeHeights' && next.treeHeights) next.trees = true;
+      return next;
+    });
   const hash = useCallback(
-    () => toHash({ at: view.at, eyeHeight: current.current.height, look: pano.current?.look ?? view.look, style: current.current.style }),
+    () => toHash({ at: view.at, eyeHeight: current.current.height, look: pano.current?.look ?? view.look, style: current.current.style, layers: current.current.layers }),
     [view],
   );
 
   useEffect(() => {
     let p: PanoView;
     try {
-      p = new PanoView(canvas.current!);
+      p = new PanoView(canvas.current!, overlay.current!);
     } catch (e) {
       setError((e as Error).message);
       return;
     }
     pano.current = p;
     p.look = { ...view.look };
+    p.layers = current.current.layers;
     p.undecided = !!view.fresh;
     let timer = 0;
     p.onLook = (l) => {
@@ -75,11 +105,16 @@ export function PanoScreen({ engine, view, onClose, onRetry }: Props) {
     setError('');
     engine.onStatus = setStatus;
     engine.onError = (e) => setError(e.message);
-    engine.attach(p, current.current.height, current.current.style);
+    engine.onLabels = (l) => {
+      p.labels = l;
+      p.paint();
+    };
+    engine.attach(p, options());
     return () => {
       clearTimeout(timer);
       engine.onStatus = () => {};
       engine.onError = () => {};
+      engine.onLabels = () => {};
       engine.detach();
       p.dispose();
       pano.current = null;
@@ -87,10 +122,19 @@ export function PanoScreen({ engine, view, onClose, onRetry }: Props) {
   }, [engine, view, hash, say]);
 
   useEffect(() => {
-    const t = setTimeout(() => void engine.change(height, style), 120);
-    pano.current?.paint();
+    const t = setTimeout(() => engine.change(options()), 120);
+    if (pano.current) {
+      pano.current.layers = layers;
+      pano.current.paint();
+    }
     return () => clearTimeout(t);
-  }, [engine, height, style]);
+  }, [engine, height, style, layers]);
+  const first = useRef(true);
+  useEffect(() => {
+    // A link from a friend should not overwrite your own choices until you change something.
+    if (first.current) first.current = false;
+    else saveView(style, layers);
+  }, [style, layers]);
 
   useEffect(() => {
     if (status.warning) say(status.warning);
@@ -102,7 +146,7 @@ export function PanoScreen({ engine, view, onClose, onRetry }: Props) {
     let gone = false;
     void (async () => {
       try {
-        const [{ ModelView: View3D }, m] = await Promise.all([import('../view/ModelView'), engine.model(style)]);
+        const [{ ModelView: View3D }, m] = await Promise.all([import('../view/ModelView'), engine.model()]);
         if (gone) return;
         model.current ??= new View3D(modelCanvas.current!);
         model.current.show(m.level, m.rgba, m.size);
@@ -113,7 +157,7 @@ export function PanoScreen({ engine, view, onClose, onRetry }: Props) {
     return () => {
       gone = true;
     };
-  }, [showModel, usable, status.phase === 'ready', style, engine, say]);
+  }, [showModel, usable, status.phase === 'ready', style, layers.treeHeights, layers.trees, engine, say]);
   useEffect(() => {
     if (showModel) return;
     model.current?.dispose();
@@ -209,13 +253,20 @@ export function PanoScreen({ engine, view, onClose, onRetry }: Props) {
       PageUp: () => stepHeight(1),
       PageDown: () => stepHeight(-1),
       n: () => p?.set({ az: 0, el: -2 }),
+      g: () => setStyle((s) => STYLES[(STYLES.findIndex(([v]) => v === s) + 1) % STYLES.length][0]),
       k: () => setStyle((s) => (s === 'map' ? 'natural' : 'map')),
+      v: () => setPanel((o) => (o === 'show' ? null : 'show')),
+      t: () => setPanel((o) => (o === 'trees' ? null : 'trees')),
+      h: () => setPanel((o) => (o === 'height' ? null : 'height')),
       m: () => setShowModel((s) => !s),
       e: () => setPanel((v) => (v === 'share' ? null : 'share')),
       Escape: () => (panel ? setPanel(null) : showModel ? setShowModel(false) : onClose()),
     };
+    TOGGLES.forEach(([key], i) => (actions[String(i + 1)] = () => toggle(key)));
     const run = actions[e.key.length === 1 ? e.key.toLowerCase() : e.key];
-    if (!run || (e.target instanceof HTMLInputElement && e.key.startsWith('Arrow'))) return;
+    // Arrow keys and letters belong to a slider or list that has focus.
+    const field = e.target instanceof HTMLSelectElement || (e.target instanceof HTMLInputElement && /^(Arrow|Page)/.test(e.key));
+    if (!run || (field && e.key !== 'Escape')) return;
     e.preventDefault();
     run();
   };
@@ -232,6 +283,7 @@ export function PanoScreen({ engine, view, onClose, onRetry }: Props) {
   return (
     <main className="pano-screen">
       <canvas ref={canvas} className="pano" aria-label="Utsikt i 360 grader. Dra for å se rundt." hidden={showModel} />
+      <canvas ref={overlay} className="overlay" aria-hidden="true" hidden={showModel} />
       {showModel && <canvas ref={modelCanvas} className="pano" aria-label="Terrengmodell. Dra for å rotere." />}
       <header>
         <button className="round" onClick={onClose} aria-label="Tilbake til kartet">
@@ -278,6 +330,29 @@ export function PanoScreen({ engine, view, onClose, onRetry }: Props) {
           />
         </div>
       )}
+      {panel === 'show' && (
+        <div className="panel show" role="group" aria-label="Vis i bildet">
+          <h2>
+            Grafikk <kbd className="desk">G</kbd>
+          </h2>
+          <div className="segments">
+            {STYLES.map(([value, name]) => (
+              <button key={value} autoFocus={value === style} aria-pressed={value === style} onClick={() => setStyle(value)}>
+                {name}
+              </button>
+            ))}
+          </div>
+          <h2>Vis i bildet</h2>
+          <div className="chips">
+            {TOGGLES.map(([key, name], i) => (
+              <button key={key} aria-pressed={layers[key] && (key !== 'treeHeights' || layers.trees)} onClick={() => toggle(key)}>
+                {name} <kbd className="desk">{i + 1}</kbd>
+              </button>
+            ))}
+          </div>
+        </div>
+      )}
+      {panel === 'trees' && <TreePanel engine={engine} at={view.at} ready={status.phase === 'ready'} onClose={() => setPanel(null)} />}
       {panel === 'share' && (
         <div className="panel menu" role="group" aria-label="Del">
           <button autoFocus disabled={!usable} onClick={() => share('equirect')}>
@@ -298,9 +373,13 @@ export function PanoScreen({ engine, view, onClose, onRetry }: Props) {
             <Icon name="motion" />
             Beveg
           </button>
-          <button aria-pressed={style === 'map'} onClick={() => setStyle(style === 'map' ? 'natural' : 'map')}>
-            <Icon name="map" />
-            Kart
+          <button aria-expanded={panel === 'show'} onClick={() => setPanel(panel === 'show' ? null : 'show')}>
+            <Icon name="layers" />
+            Vis
+          </button>
+          <button aria-expanded={panel === 'trees'} onClick={() => setPanel(panel === 'trees' ? null : 'trees')}>
+            <Icon name="tree" />
+            Trær
           </button>
           <button aria-pressed={showModel} onClick={() => setShowModel(!showModel)}>
             <Icon name="model" />
@@ -315,7 +394,7 @@ export function PanoScreen({ engine, view, onClose, onRetry }: Props) {
             Del
           </button>
         </nav>
-        <small>©Kartverket. Terrengmodell, viser ikke skredfare eller føre.</small>
+        <small>©Kartverket, NIBIO. Terrengmodell, viser ikke skredfare eller føre.</small>
       </footer>
       <div role="status" className="toast" data-show={!!notice}>
         {notice}

@@ -21,7 +21,7 @@ beforeAll(async () => {
           return makeLevel(x, y, s, parseElevationTiff(await r.arrayBuffer()).data);
         }),
       );
-      pano = new Panorama({ origin: { lat, lon }, levels, covers: [], maps: [] }, eye);
+      pano = new Panorama({ origin: { lat, lon }, levels, covers: [], maps: [] }, { eyeHeight: eye });
     }, 60000);
 
     it('ground height is within 2 m of the point service', async () => {
