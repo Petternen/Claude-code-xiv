@@ -1,0 +1,16 @@
+{
+  "name": "Utsikt",
+  "short_name": "Utsikt",
+  "description": "Sett et punkt på kartet og se utsikten derfra i 360°.",
+  "lang": "nb",
+  "start_url": "./",
+  "scope": "./",
+  "display": "standalone",
+  "background_color": "#16222b",
+  "theme_color": "#16222b",
+  "icons": [
+    { "src": "./icon-192.png", "sizes": "192x192", "type": "image/png", "purpose": "any maskable" },
+    { "src": "./icon-512.png", "sizes": "512x512", "type": "image/png", "purpose": "any maskable" },
+    { "src": "./icon.svg", "sizes": "any", "type": "image/svg+xml" }
+  ]
+}
