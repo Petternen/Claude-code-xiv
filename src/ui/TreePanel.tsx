@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import type { LatLon } from '../geo/projection';
 import type { Engine } from '../render/engine';
 import type { LocalTrees } from '../render/labels';
-import { Icon } from './icons';
+import { Icon, TreeOutline } from './icons';
 import { loadCatalogue, metres, municipalityAt, photoNear, SPECIES, type Municipality, type Photo } from './trees';
 
 interface Props {
@@ -95,7 +95,9 @@ export function TreePanel({ engine, at, ready, onClose }: Props) {
                   <figcaption>{photo.credit}</figcaption>
                 </figure>
               ) : (
-                <figure data-empty />
+                <figure data-empty>
+                  <TreeOutline kind={i} />
+                </figure>
               )}
               <div>
                 <h3>

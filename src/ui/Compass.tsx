@@ -32,7 +32,7 @@ export function Compass({ draw, onNorth }: { draw: RefObject<(az: number, fov: n
         g.globalAlpha = Math.max(0, 1 - ((x - w / 2) / (w / 2)) ** 4);
         g.fillStyle = name === 'N' ? '#ff8a6b' : '#fff';
         if (name || deg % every === 0) {
-          g.font = name ? '700 15px system-ui, sans-serif' : '500 12px system-ui, sans-serif';
+          g.font = name ? '600 16px system-ui, sans-serif' : '400 12px system-ui, sans-serif';
           g.fillText(name ?? `${deg}°`, x, 14);
           g.fillRect(x - 0.75, 26, 1.5, 8);
         } else g.fillRect(x - 0.5, 29, 1, 5);
