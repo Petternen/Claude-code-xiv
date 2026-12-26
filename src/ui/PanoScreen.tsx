@@ -27,7 +27,8 @@ const TOGGLES: [keyof Layers, string][] = [
   ['trees', 'Trær'],
   ['treeHeights', 'Farge etter trehøyde'],
 ];
-const format = (h: number) => `${String(h).replace('.', ',')} m`;
+const decimal = (h: number) => String(h).replace('.', ',');
+const format = (h: number) => `${decimal(h)} m`;
 
 type Panel = 'height' | 'share' | 'show' | 'trees';
 
@@ -104,7 +105,10 @@ export function PanoScreen({ engine, view, onClose, onRetry }: Props) {
     };
     setError('');
     engine.onStatus = setStatus;
-    engine.onError = (e) => setError(e.message);
+    engine.onError = (e) => {
+      setPanel(null);
+      setError(e.message);
+    };
     engine.onLabels = (l) => {
       p.labels = l;
       p.paint();
@@ -299,13 +303,13 @@ export function PanoScreen({ engine, view, onClose, onRetry }: Props) {
       {working && (
         <div className="progress" data-big={status.phase === 'loading'} role="status">
           <span>{label}</span>
-          <i style={status.phase === 'loading' ? undefined : { width: `${status.progress * 100}%` }} data-wait={status.phase === 'loading'} />
+          <i style={status.phase === 'loading' ? undefined : { transform: `scaleX(${status.progress})` }} data-wait={status.phase === 'loading'} />
         </div>
       )}
       {error && (
         <div className="error" role="alert">
           <p>{error}</p>
-          <button className="primary" onClick={onRetry}>
+          <button autoFocus className="primary" onClick={onRetry}>
             Prøv igjen
           </button>
         </div>
@@ -325,6 +329,13 @@ export function PanoScreen({ engine, view, onClose, onRetry }: Props) {
             onChange={(e) => setHeight(HEIGHTS[Number(e.target.value)])}
             aria-valuetext={format(height)}
           />
+          <div className="ticks" aria-hidden="true">
+            {HEIGHTS.map((h) => (
+              <span key={h} data-on={h === height}>
+                {decimal(h)}
+              </span>
+            ))}
+          </div>
         </div>
       )}
       {panel === 'show' && (
@@ -340,10 +351,14 @@ export function PanoScreen({ engine, view, onClose, onRetry }: Props) {
             ))}
           </div>
           <h2>Vis i bildet</h2>
-          <div className="chips">
+          <div className="toggles">
             {TOGGLES.map(([key, name], i) => (
               <button key={key} aria-pressed={layers[key] && (key !== 'treeHeights' || layers.trees)} onClick={() => toggle(key)}>
-                {name} <kbd className="desk">{i + 1}</kbd>
+                <span>{name}</span>
+                <kbd className="desk">{i + 1}</kbd>
+                <i>
+                  <Icon name="check" />
+                </i>
               </button>
             ))}
           </div>
@@ -391,7 +406,7 @@ export function PanoScreen({ engine, view, onClose, onRetry }: Props) {
             Del
           </button>
         </nav>
-        <small>©Kartverket, NIBIO. Terrengmodell, viser ikke skredfare eller føre.</small>
+        <small>©Kartverket, NIBIO. Modell, viser ikke skredfare eller føre</small>
       </footer>
       <div role="status" className="toast" data-show={!!notice}>
         {notice}

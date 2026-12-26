@@ -43,7 +43,7 @@ const COLOURS: Record<Kind, string> = { 0: '#ffd9a0', 1: '#8fd6ff', 2: '#ffffff'
 const NORTH = '#ff5a36';
 const INK = 'rgb(22 34 43 / 0.76)';
 const FONT = 'system-ui, sans-serif';
-const BOX = 33;
+const BOX = 36;
 
 export function distanceText(m: number): string {
   if (m < 950) return `${Math.round(m / 50) * 50} m`;
@@ -143,7 +143,7 @@ export function drawRose(g: CanvasRenderingContext2D, x: number, y: number, r: n
     g.rotate(Math.PI / 2);
   }
   g.fillStyle = '#fff';
-  g.font = `800 ${r * 0.36}px ${FONT}`;
+  g.font = `600 ${r * 0.36}px ${FONT}`;
   g.textAlign = 'center';
   g.textBaseline = 'middle';
   g.fillText('N', 0, -r * 0.79);
@@ -180,17 +180,17 @@ function drawNorthLine(g: CanvasRenderingContext2D, f: Frame): void {
   g.arc(x, y, 14 * s, 0, 7);
   g.fill();
   g.fillStyle = '#fff';
-  g.font = `800 ${15 * s}px ${FONT}`;
+  g.font = `600 ${15 * s}px ${FONT}`;
   g.textAlign = 'center';
   g.textBaseline = 'middle';
   g.fillText('N', x, y + s);
 }
 
 function drawLegend(g: CanvasRenderingContext2D, x: number, y: number, s: number): void {
-  const [w, h] = [176 * s, 52 * s];
+  const [w, h] = [184 * s, 52 * s];
   g.fillStyle = INK;
   g.beginPath();
-  g.roundRect(x, y - h, w, h, 10 * s);
+  g.roundRect(x, y - h, w, h, 8 * s);
   g.fill();
   const top = TREE_SCALE[TREE_SCALE.length - 1][0];
   const [bx, bw] = [x + 12 * s, w - 30 * s];
@@ -201,9 +201,9 @@ function drawLegend(g: CanvasRenderingContext2D, x: number, y: number, s: number
   g.fillStyle = '#fff';
   g.textBaseline = 'alphabetic';
   g.textAlign = 'left';
-  g.font = `650 ${12 * s}px ${FONT}`;
+  g.font = `600 ${12 * s}px ${FONT}`;
   g.fillText('Trehøyde, inntil 5 km unna', bx, y - h + 17 * s);
-  g.font = `500 ${11 * s}px ${FONT}`;
+  g.font = `400 ${12 * s}px ${FONT}`;
   g.textAlign = 'center';
   for (const [m] of TREE_SCALE) g.fillText(m === top ? `${m} m` : String(m), bx + (m / top) * bw, y - h + 44 * s);
 }
@@ -211,13 +211,13 @@ function drawLegend(g: CanvasRenderingContext2D, x: number, y: number, s: number
 export function drawOverlay(g: CanvasRenderingContext2D, f: Frame, labels: Label[], layers: Layers): void {
   const { scale: s } = f;
   if (layers.north) drawNorthLine(g, f);
-  const big = `650 ${13.5 * s}px ${FONT}`;
-  const small = `500 ${11.5 * s}px ${FONT}`;
+  const big = `600 ${14 * s}px ${FONT}`;
+  const small = `400 ${12 * s}px ${FONT}`;
   const widthOf = (l: Label) => {
     g.font = big;
     const a = g.measureText(l.name).width + 16 * s;
     g.font = small;
-    return Math.max(a, g.measureText(detailText(l)).width) + 14 * s;
+    return Math.max(a, g.measureText(detailText(l)).width) + 16 * s;
   };
   const placed = placeLabels(labels, layers, f, widthOf);
   for (const p of placed) {
@@ -238,17 +238,17 @@ export function drawOverlay(g: CanvasRenderingContext2D, f: Frame, labels: Label
   for (const p of placed) {
     g.fillStyle = INK;
     g.beginPath();
-    g.roundRect(p.left, p.boxTop, p.width, BOX * s, 7 * s);
+    g.roundRect(p.left, p.boxTop, p.width, BOX * s, 8 * s);
     g.fill();
-    symbol(g, p.label.kind, p.left + 13 * s, p.boxTop + 11.5 * s, 5 * s);
+    symbol(g, p.label.kind, p.left + 13 * s, p.boxTop + 12 * s, 5 * s);
     g.textAlign = 'left';
     g.textBaseline = 'alphabetic';
     g.fillStyle = '#fff';
     g.font = big;
-    g.fillText(p.label.name, p.left + 22 * s, p.boxTop + 15.5 * s);
+    g.fillText(p.label.name, p.left + 22 * s, p.boxTop + 16 * s);
     g.fillStyle = '#d5dde2';
     g.font = small;
-    g.fillText(detailText(p.label), p.left + 7 * s, p.boxTop + 28 * s);
+    g.fillText(detailText(p.label), p.left + 8 * s, p.boxTop + 30 * s);
   }
   if (layers.north && f.heading !== null) drawRose(g, f.width - 46 * s, f.height - f.bottom - 34 * s, 34 * s, -f.heading);
   if (layers.trees && layers.treeHeights) drawLegend(g, 10 * s, f.height - f.bottom, s);

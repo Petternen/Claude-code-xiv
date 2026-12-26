@@ -333,7 +333,9 @@ export function MapScreen({ hidden, focus, onPoint, onOpen }: Props) {
       ) : (
         <p className="hint">
           <span className="touch">Hold fingeren på kartet for å se utsikten derfra</span>
-          <span className="desk">Høyreklikk på kartet, eller trykk Enter for å se utsikten fra midten</span>
+          <span className="desk">
+            Høyreklikk på kartet, eller trykk <kbd>Enter</kbd> for å se utsikten fra midten
+          </span>
         </p>
       )}
       <div role="status" className="toast" data-show={!!notice}>

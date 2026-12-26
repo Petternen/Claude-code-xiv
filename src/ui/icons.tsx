@@ -8,11 +8,25 @@ const PATHS = {
   model: 'M12 3l8 4.5v9L12 21l-8-4.5v-9zM4 7.5l8 4.5 8-4.5M12 12v9',
   height: 'M12 4v16M8 8l4-4 4 4M8 16l4 4 4-4',
   tree: 'M12 3l5 7h-2.5l4 6H5.5l4-6H7zM12 16v5',
+  check: 'M6 12.5l4 4 8-9',
   share: 'M12 15V4M8 7.5L12 4l4 3.5M5 12v8h14v-8',
 } as const;
 
 export const Icon = ({ name }: { name: keyof typeof PATHS }) => (
   <svg viewBox="0 0 24 24" width="24" height="24" aria-hidden="true">
-    <path d={PATHS[name]} fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" />
+    <path d={PATHS[name]} fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" />
+  </svg>
+);
+
+/** Outlines of spruce, pine and birch, in the order of the tree catalogue. */
+const TREES = [
+  'M24 5l7 10h-4l7 10h-4l8 12H10l8-12h-4l7-10h-4zM24 37v7',
+  'M24 44V20M24 28l7-5M24 24l-6-4M15 21c-5 0-6-6-1-7 0-6 7-9 11-6 5-2 9 2 8 6 5 2 3 8-2 8-4 2-6-1-7-2-2 3-6 3-9 1z',
+  'M24 44V20M24 32l6-6M24 27l-5-5M24 5c7 0 12 7 12 16s-5 14-12 14-12-5-12-14S17 5 24 5z',
+];
+
+export const TreeOutline = ({ kind }: { kind: number }) => (
+  <svg viewBox="0 0 48 48" width="56" height="56" aria-hidden="true">
+    <path d={TREES[kind]} fill="none" stroke="currentColor" strokeWidth="1.3" strokeLinecap="round" strokeLinejoin="round" />
   </svg>
 );
