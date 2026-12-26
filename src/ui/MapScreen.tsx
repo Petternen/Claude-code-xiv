@@ -6,6 +6,7 @@ import type { LatLon } from '../geo/projection';
 import { insideNorway } from '../geo/terrain';
 import { Icon } from './icons';
 import { nameNear, recentPlaces, remember, search, type Place } from './places';
+import { useNotice } from './useNotice';
 
 maplibregl.setWorkerUrl(mapWorker);
 
@@ -19,6 +20,7 @@ const tiles = (layer: string) => `https://cache.kartverket.no/v1/wmts/1.0.0/${la
 
 const POSITION = 'utsikt.map';
 const LONG_PRESS = 450;
+const at = (p: maplibregl.LngLat): LatLon => ({ lat: Math.round(p.lat * 1e5) / 1e5, lon: Math.round(p.lng * 1e5) / 1e5 });
 const typing = () => document.activeElement instanceof HTMLInputElement;
 
 interface Props {
@@ -43,12 +45,7 @@ export function MapScreen({ hidden, focus, onPoint, onOpen }: Props) {
   /** The text the current hits belong to, and whether Enter was pressed before they arrived. */
   const found = useRef('');
   const eager = useRef(false);
-  const [notice, setNotice] = useState('');
-
-  const say = useCallback((s: string) => {
-    setNotice(s);
-    setTimeout(() => setNotice((n) => (n === s ? '' : n)), 4000);
-  }, []);
+  const [notice, say] = useNotice(4000);
 
   const place = useCallback((p: LatLon) => {
     if (!map.current) return;
@@ -105,10 +102,6 @@ export function MapScreen({ hidden, focus, onPoint, onOpen }: Props) {
     m.touchZoomRotate.disableRotation();
     map.current = m;
 
-    const at = (e: { lngLat: maplibregl.LngLat }): LatLon => ({
-      lat: Math.round(e.lngLat.lat * 1e5) / 1e5,
-      lon: Math.round(e.lngLat.lng * 1e5) / 1e5,
-    });
     let timer = 0;
     let pressed = 0;
     const cancel = () => clearTimeout(timer);
@@ -118,18 +111,18 @@ export function MapScreen({ hidden, focus, onPoint, onOpen }: Props) {
       timer = window.setTimeout(() => {
         pressed = Date.now();
         navigator.vibrate?.(15);
-        latest.current(at(e), 'open');
+        latest.current(at(e.lngLat), 'open');
       }, LONG_PRESS);
     });
     for (const ev of ['touchmove', 'touchend', 'touchcancel', 'movestart'] as const) m.on(ev, cancel);
     m.on('click', (e) => {
-      if (Date.now() - pressed > 800) latest.current(at(e), 'show');
+      if (Date.now() - pressed > 800) latest.current(at(e.lngLat), 'show');
     });
     m.on('contextmenu', (e) => {
       cancel();
       if (Date.now() - pressed > 800) {
         pressed = Date.now();
-        latest.current(at(e), 'open');
+        latest.current(at(e.lngLat), 'open');
       }
     });
     m.on('moveend', () => {
@@ -184,13 +177,14 @@ export function MapScreen({ hidden, focus, onPoint, onOpen }: Props) {
     setName(null);
     if (!point) return;
     const c = new AbortController();
+    const position = `${point.lat.toFixed(4)}, ${point.lon.toFixed(4)}`;
     nameNear(point, c.signal)
       .then((n) => {
-        const label = n ?? `${point.lat.toFixed(4)}, ${point.lon.toFixed(4)}`;
+        const label = n ?? position;
         setName(label);
         remember({ ...point, name: label, detail: 'Nylig' });
       })
-      .catch(() => !c.signal.aborted && setName(`${point.lat.toFixed(4)}, ${point.lon.toFixed(4)}`));
+      .catch(() => !c.signal.aborted && setName(position));
     return () => c.abort();
   }, [point]);
 
@@ -242,9 +236,8 @@ export function MapScreen({ hidden, focus, onPoint, onOpen }: Props) {
         e.preventDefault();
         input.current?.focus();
       } else if (e.key === 'Enter' && !(e.target instanceof HTMLButtonElement)) {
-        const c = map.current!.getCenter();
         const visible = point && map.current!.getBounds().contains([point.lon, point.lat]);
-        choose(visible ? point : { lat: Math.round(c.lat * 1e5) / 1e5, lon: Math.round(c.lng * 1e5) / 1e5 }, 'open');
+        choose(visible ? point : at(map.current!.getCenter()), 'open');
       } else if (e.key === 'Escape') {
         marker.current?.remove();
         setPoint(null);
@@ -256,7 +249,6 @@ export function MapScreen({ hidden, focus, onPoint, onOpen }: Props) {
         if (by) map.current!.panBy(by as [number, number]);
       } else if (e.key === '+') map.current!.zoomIn();
       else if (e.key === '-') map.current!.zoomOut();
-      else return;
     };
     addEventListener('keydown', on);
     return () => removeEventListener('keydown', on);

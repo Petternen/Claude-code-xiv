@@ -1,4 +1,5 @@
 /** Finds which known places can be seen from the viewpoint, with their direction and distance. */
+import { CANOPY_UNIT } from '../geo/canopy';
 import { Cover } from '../geo/landcover';
 import { bearing, toUtm33, fromUtm33 } from '../geo/projection';
 import { heightAt } from '../geo/terrain';
@@ -102,7 +103,6 @@ export interface LocalTrees {
   /** Number of treetops found within about 1 km. */
   count: number;
   median: number;
-  tall: number;
   highest: number;
 }
 
@@ -122,7 +122,7 @@ export function measureTrees(data: SceneData): (LocalTrees | null)[] {
     for (let y = r; y < n - r; y++)
       for (let x = r; x < n - r; x++) {
         const h = c[y * n + x];
-        if (h < 12) continue; // Under 3 m it is as likely to be a shrub or a boulder.
+        if (h * CANOPY_UNIT < 3) continue; // Under 3 m it is as likely to be a shrub or a boulder.
         let top = true;
         for (let j = -r; j <= r && top; j++)
           for (let i = -r; i <= r; i++) {
@@ -136,7 +136,7 @@ export function measureTrees(data: SceneData): (LocalTrees | null)[] {
         const wx = l.west + (x + 0.5) * l.res;
         const wy = l.north - (y + 0.5) * l.res;
         const kind = s.classes[Math.floor((from.north - wy) * k) * s.size + Math.floor((wx - from.west) * k)];
-        if (kind) tops[kind].push(h / 4);
+        if (kind) tops[kind].push(h * CANOPY_UNIT);
       }
   }
   return tops.slice(1).map((t) => {
@@ -144,6 +144,6 @@ export function measureTrees(data: SceneData): (LocalTrees | null)[] {
     t.sort((a, b) => a - b);
     const q = (p: number) => t[Math.min(t.length - 1, Math.floor(p * t.length))];
     // The very highest value is often a mast or a bird, so report the 99.8th percentile.
-    return { count: t.length, median: q(0.5), tall: q(0.9), highest: q(0.998) };
+    return { count: t.length, median: q(0.5), highest: q(0.998) };
   });
 }

@@ -13,7 +13,9 @@ export const enum Cover {
 const SCALES = ['N50', 'N100', 'N250', 'N500', 'N1000', 'N2000', 'N5000'];
 const COVER_LAYERS = SCALES.flatMap((s) => [`${s}Arealdekkeflate`, `${s}Vannflate`]).join(',');
 
-function wms(layers: string, bbox: BBox, size: number): string {
+const TOPO = 'https://wms.geonorge.no/skwms1/wms.topo';
+
+function wms(service: string, layers: string, bbox: BBox, size: number): string {
   const q = new URLSearchParams({
     service: 'WMS',
     version: '1.3.0',
@@ -27,12 +29,12 @@ function wms(layers: string, bbox: BBox, size: number): string {
     width: String(size),
     height: String(size),
   });
-  return `https://wms.geonorge.no/skwms1/wms.topo?${q}`;
+  return `${service}?${q}`;
 }
 
 /** The server draws whichever map series suits the scale, so all of them can be requested at once. */
-export const coverUrl = (bbox: BBox, size: number) => wms(COVER_LAYERS, bbox, size);
-export const mapUrl = (bbox: BBox, size: number) => wms('topo', bbox, size);
+export const coverUrl = (bbox: BBox, size: number) => wms(TOPO, COVER_LAYERS, bbox, size);
+export const mapUrl = (bbox: BBox, size: number) => wms(TOPO, 'topo', bbox, size);
 
 export const enum Species {
   None = 0,
@@ -42,22 +44,7 @@ export const enum Species {
 }
 
 /** Dominant tree species from NIBIO's forest resource map SR16 (16 m cells, NLOD licence). */
-export function speciesUrl(bbox: BBox, size: number): string {
-  const q = new URLSearchParams({
-    service: 'WMS',
-    version: '1.3.0',
-    request: 'GetMap',
-    crs: 'EPSG:25833',
-    layers: 'SRRTRESLAG',
-    styles: '',
-    format: 'image/png',
-    transparent: 'true',
-    bbox: bbox.join(','),
-    width: String(size),
-    height: String(size),
-  });
-  return `https://wms.nibio.no/cgi-bin/sr16?${q}`;
-}
+export const speciesUrl = (bbox: BBox, size: number) => wms('https://wms.nibio.no/cgi-bin/sr16', 'SRRTRESLAG', bbox, size);
 
 export function classifySpecies(rgba: Uint8ClampedArray): Uint8Array {
   const out = new Uint8Array(rgba.length / 4);
@@ -125,13 +112,14 @@ function despeckle(src: Uint8Array, size: number): Uint8Array {
   return out;
 }
 
-export interface Classes {
+/** Land-cover or species classes covering the same square as an elevation level. */
+export interface CoverImage {
   size: number;
   classes: Uint8Array;
 }
 
 /** Looks a position up in the finest class image that covers it, starting at level `from`. */
-export function classAt(levels: Level[], images: (Classes | null)[] | undefined, x: number, y: number, from: number): number {
+export function classAt(levels: Level[], images: (CoverImage | null)[] | undefined, x: number, y: number, from: number): number {
   if (!images) return 0;
   for (let i = from; i < images.length; i++) {
     const c = images[i];

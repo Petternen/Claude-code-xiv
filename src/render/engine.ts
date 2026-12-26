@@ -1,6 +1,6 @@
 /** Fetches terrain for a viewpoint and spreads the rendering over a few background workers. */
 import { canopyFrom, dropFalseTrees } from '../geo/canopy';
-import { classAt, classifyCover, classifySpecies, coverUrl, mapUrl, speciesUrl } from '../geo/landcover';
+import { classAt, classifyCover, classifySpecies, coverUrl, mapUrl, speciesUrl, type CoverImage } from '../geo/landcover';
 import { toUtm33, type LatLon } from '../geo/projection';
 import {
   boundsAround,
@@ -13,7 +13,7 @@ import {
   type Level,
   type LevelSpec,
 } from '../geo/terrain';
-import { bestDirection, DEFAULTS, layoutFor, type CoverImage, type Layout, type MapImage, type Options, type SceneData, type Style } from './panorama';
+import { bestDirection, DEFAULTS, layoutFor, type Layout, type MapImage, type Options, type SceneData, type Style } from './panorama';
 import type { Label, LocalTrees, PlaceRow } from './labels';
 import type { Request } from './worker';
 
@@ -168,7 +168,7 @@ export interface Sink {
   suggest(az: number): void;
   begin(layout: Layout, replace: boolean, style: Style): void;
   columns(layout: Layout, from: number, to: number, rgba: Uint8ClampedArray<ArrayBuffer>): void;
-  done(layout: Layout): void;
+  done(): void;
 }
 
 export type Phase = 'loading' | 'preview' | 'detail' | 'ready';
@@ -326,7 +326,7 @@ export class Engine {
     this.set({ progress: 0, phase: 'detail' });
     const { surfaces, species } = await (this.treeData ??= this.fetchTrees());
     // What failed is asked for again next time.
-    if (surfaces.slice(0, TREE_LEVELS).some((v) => !v)) this.treeData = null;
+    if (surfaces.some((v) => !v)) this.treeData = null;
     if (signal.aborted || !this.scene) return;
     const canopies = this.scene.levels.map((l, i) => {
       const s = surfaces[i];
@@ -409,7 +409,7 @@ export class Engine {
         }),
       );
       if (id !== this.job) return;
-      sink.done(layout);
+      sink.done();
       if (detailed) this.set({ phase: 'ready', progress: 1 });
     } catch (e) {
       if (id === this.job && !this.abort.signal.aborted) this.onError(e instanceof Error ? e : new Error(String(e)));
