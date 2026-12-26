@@ -25,7 +25,8 @@ derfor til å kontrollere plasseringen, ikke til å bygge terrenget.
 
 ## Arkitektur
 
-- **App:** TypeScript, React og Vite som PWA. MapLibre til kartet, Three.js til 3D.
+- **App:** TypeScript, React og Vite som PWA. MapLibre til kartet, Three.js til den roterbare modellen.
+- **Panorama:** Hver himmelretning spores gjennom høydemodellen. Det gir riktig horisont og et ferdig 360°-bilde.
 - **Uten server i fase 1 og 2:** Nettleseren henter kart og høydedata direkte. Tjenestene tillater dette (CORS `*`).
 - **Tung beregning:** GeoTIFF-lesing, terrengnett og siktlinjer kjøres i Web Workers.
 - **Lagring:** Turer og nedlastede områder lagres på mobilen (IndexedDB).
@@ -40,7 +41,8 @@ derfor til å kontrollere plasseringen, ikke til å bygge terrenget.
 | Terreng | Kartverket WCS, `nhm_dtm_topo_25833` | Testet |
 | Skog og bygg | Kartverket WCS, `nhm_dom_topo_25833` | Testet |
 | Stedsnavn | Geonorge stedsnavn-API | Testet |
-| Vann og arealtyper | Kartverket N50 eller tilsvarende | Avklares i fase 2 |
+| Vann, skog, bre, dyrket mark | Kartverket WMS `wms.topo`, arealdekke og vannflate | Testet |
+| Terreng i nabolandene | Terrain Tiles (AWS Open Data), ca. 30 m | Testet |
 
 Flyfoto fra Norge i bilder er ikke med, fordi lisensen er uavklart.
 
@@ -59,8 +61,10 @@ Tastatur på PC: `/` søk, `Enter` sett punkt, piler for å se rundt, `+`/`-` zo
 | Avstand fra punktet | Oppløsning |
 |---|---|
 | 0–1 km | 1–2 m |
-| 1–10 km | 10 m |
-| 10–100+ km | 100 m |
+| 1–5 km | 10 m |
+| 5–20 km | 40 m |
+| 20–80 km | 160 m |
+| 80–250 km | 500 m |
 
 - Grovt terreng vises først og blir skarpere mens detaljene lastes.
 - Jordkrumning og lysbrytning korrigeres (ca. 680 m på 100 km avstand).
@@ -77,11 +81,11 @@ Ved lav sikkerhet går appen alltid til manuell justering i stedet for å gjette
 
 ## Faser og akseptansekriterier
 
-1. **Kjernen:** kart, søk, punkt, panorama, bevegelsesstyring, eksport og publisering.
+1. **Kjernen (bygget):** kart, søk, punkt, panorama, bevegelsesstyring, eksport og publisering.
    - Beregnet høyde i punktet avviker under 2 m fra Kartverkets punkt-API.
    - Horisonten stemmer med kjente topper: retning innen 0,5° på minst fem kontrollpunkter.
    - Første panorama på under 5 s på 4G. Minst 30 bilder/s på en vanlig mobil.
-2. **Tur og realisme:** vann, skog, sol og skygge etter dato, navn på synlige topper, GPX-rute, bruk uten nett.
+2. **Tur og realisme:** trær i full høyde, sol og skygge etter dato, navn på synlige topper, GPX-rute, bruk uten nett.
    - Et navn vises bare når toppen er synlig fra punktet.
 3. **Foto av kart:** oppretting, automatisk plassering og godkjenning.
    - Median plasseringsfeil under 50 m på minst ti testfoto. Ingen feilplassering uten varsel.
