@@ -4,7 +4,7 @@
  * is an ordinary 360° image, so it displays smoothly even on modest phones.
  */
 import { canopyAt, CANOPY_UNIT, crownMap, HOUSE_MARK } from '../geo/canopy';
-import { classAt, Cover } from '../geo/landcover';
+import { classAt, Cover, type CoverImage } from '../geo/landcover';
 import { directionProjector, type LatLon } from '../geo/projection';
 import { heightAt, type Level } from '../geo/terrain';
 
@@ -42,10 +42,6 @@ export const TREE_SCALE: [number, number, number, number][] = [
   [30, 240, 110, 50],
 ];
 
-export interface CoverImage {
-  size: number;
-  classes: Uint8Array;
-}
 export interface MapImage {
   size: number;
   rgba: Uint8ClampedArray;
@@ -435,10 +431,10 @@ export class Panorama {
       const [sx, sy, sz] = this.sun;
       const direct = Math.max(0, (-gx * sx - gy * sy + sz) * inv) * (1 - 0.92 * shadow);
       const sky = 0.36 + 0.14 * inv;
-      const k = isMap ? 0.62 + 0.45 * direct : 1;
-      out[0] *= isMap ? k : sky * 0.92 + direct * 1.05;
-      out[1] *= isMap ? k : sky + direct * 1.0;
-      out[2] *= isMap ? k : sky * 1.14 + direct * 0.9;
+      const flat = 0.62 + 0.45 * direct;
+      out[0] *= isMap ? flat : sky * 0.92 + direct * 1.05;
+      out[1] *= isMap ? flat : sky + direct;
+      out[2] *= isMap ? flat : sky * 1.14 + direct * 0.9;
     }
     this.haze(d, isMap ? 160000 : 75000, HAZE);
   }

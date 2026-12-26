@@ -53,8 +53,7 @@ Flyfoto fra Norge i bilder er ikke med, fordi lisensen er uavklart.
 3. Se rundt ved å dra, eller ved å bevege mobilen.
 4. Del 360°-bildet, et skjermbilde eller en lenke med mobilens delemeny.
 
-Tastatur på PC: `/` søk, `Enter` sett punkt, piler for å se rundt, `+`/`-` zoom, `PgUp`/`PgDn` høyde,
-`N` nord, `L` navn, `M` modell, `K` kart/naturtro, `E` eksporter.
+Alt kan styres fra tastaturet på PC. Tastene står i [README.md](README.md).
 
 ## Terreng
 

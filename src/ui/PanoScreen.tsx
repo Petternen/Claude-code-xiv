@@ -9,6 +9,7 @@ import { Compass } from './Compass';
 import { Icon } from './icons';
 import { saveView, toHash, type View } from './link';
 import { TreePanel } from './TreePanel';
+import { useNotice } from './useNotice';
 
 const HEIGHTS = [1.7, 5, 10, 25, 50, 100, 250, 500];
 const CREDIT = '©Kartverket, NIBIO · Laget med Utsikt';
@@ -27,6 +28,8 @@ const TOGGLES: [keyof Layers, string][] = [
   ['treeHeights', 'Farge etter trehøyde'],
 ];
 const format = (h: number) => `${String(h).replace('.', ',')} m`;
+
+type Panel = 'height' | 'share' | 'show' | 'trees';
 
 interface Props {
   engine: Engine;
@@ -49,14 +52,11 @@ export function PanoScreen({ engine, view, onClose, onRetry }: Props) {
   const [height, setHeight] = useState(view.eyeHeight);
   const [motion, setMotion] = useState(false);
   const [showModel, setShowModel] = useState(false);
-  const [panel, setPanel] = useState<'height' | 'share' | 'show' | 'trees' | null>(null);
-  const [notice, setNotice] = useState('');
+  const [panel, setPanel] = useState<Panel | null>(null);
+  const [notice, say] = useNotice(4500);
   const [busy, setBusy] = useState(false);
 
-  const say = useCallback((s: string) => {
-    setNotice(s);
-    setTimeout(() => setNotice((n) => (n === s ? '' : n)), 4500);
-  }, []);
+  const flip = (p: Panel) => setPanel((open) => (open === p ? null : p));
 
   const current = useRef({ height, style, layers });
   current.current = { height, style, layers };
@@ -159,17 +159,12 @@ export function PanoScreen({ engine, view, onClose, onRetry }: Props) {
     };
   }, [showModel, usable, status.phase === 'ready', style, layers.treeHeights, layers.trees, engine, say]);
   useEffect(() => {
-    if (showModel) return;
-    model.current?.dispose();
-    model.current = null;
-  }, [showModel]);
-  useEffect(
-    () => () => {
+    if (!showModel) return;
+    return () => {
       model.current?.dispose();
       model.current = null;
-    },
-    [],
-  );
+    };
+  }, [showModel]);
 
   const toggleMotion = async () => {
     const p = pano.current;
@@ -255,11 +250,11 @@ export function PanoScreen({ engine, view, onClose, onRetry }: Props) {
       n: () => p?.set({ az: 0, el: -2 }),
       g: () => setStyle((s) => STYLES[(STYLES.findIndex(([v]) => v === s) + 1) % STYLES.length][0]),
       k: () => setStyle((s) => (s === 'map' ? 'natural' : 'map')),
-      v: () => setPanel((o) => (o === 'show' ? null : 'show')),
-      t: () => setPanel((o) => (o === 'trees' ? null : 'trees')),
-      h: () => setPanel((o) => (o === 'height' ? null : 'height')),
+      v: () => flip('show'),
+      t: () => flip('trees'),
+      h: () => flip('height'),
       m: () => setShowModel((s) => !s),
-      e: () => setPanel((v) => (v === 'share' ? null : 'share')),
+      e: () => flip('share'),
       Escape: () => (panel ? setPanel(null) : showModel ? setShowModel(false) : onClose()),
     };
     TOGGLES.forEach(([key], i) => (actions[String(i + 1)] = () => toggle(key)));
@@ -373,11 +368,11 @@ export function PanoScreen({ engine, view, onClose, onRetry }: Props) {
             <Icon name="motion" />
             Beveg
           </button>
-          <button aria-expanded={panel === 'show'} onClick={() => setPanel(panel === 'show' ? null : 'show')}>
+          <button aria-expanded={panel === 'show'} onClick={() => flip('show')}>
             <Icon name="layers" />
             Vis
           </button>
-          <button aria-expanded={panel === 'trees'} onClick={() => setPanel(panel === 'trees' ? null : 'trees')}>
+          <button aria-expanded={panel === 'trees'} onClick={() => flip('trees')}>
             <Icon name="tree" />
             Trær
           </button>
@@ -385,11 +380,11 @@ export function PanoScreen({ engine, view, onClose, onRetry }: Props) {
             <Icon name="model" />
             Modell
           </button>
-          <button aria-expanded={panel === 'height'} onClick={() => setPanel(panel === 'height' ? null : 'height')}>
+          <button aria-expanded={panel === 'height'} onClick={() => flip('height')}>
             <Icon name="height" />
             Høyde
           </button>
-          <button aria-expanded={panel === 'share'} disabled={busy} onClick={() => setPanel(panel === 'share' ? null : 'share')}>
+          <button aria-expanded={panel === 'share'} disabled={busy} onClick={() => flip('share')}>
             <Icon name="share" />
             Del
           </button>
