@@ -163,6 +163,8 @@ export function PanoScreen({ engine, view, onClose, onRetry }: Props) {
     return () => {
       model.current?.dispose();
       model.current = null;
+      // The compass is mounted afresh and only learns the direction from the next frame.
+      pano.current?.paint();
     };
   }, [showModel]);
 
