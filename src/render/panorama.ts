@@ -340,6 +340,7 @@ export class Panorama {
       const fx = Math.min(m.size - 1.001, Math.max(0, (x - l.west) * s - 0.5));
       const fy = Math.min(m.size - 1.001, Math.max(0, (l.north - y) * s - 0.5));
       const o = ((fy | 0) * m.size + (fx | 0)) * 4;
+      if (m.rgba[o + 3] < 128) continue;
       const [ax, ay] = [fx % 1, fy % 1];
       const w = m.size * 4;
       for (let k = 0; k < 3; k++) {

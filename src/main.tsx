@@ -3,3 +3,7 @@ import { App } from './ui/App';
 import './ui/style.css';
 
 createRoot(document.getElementById('root')!).render(<App />);
+
+if (import.meta.env.PROD && 'serviceWorker' in navigator)
+  // Without it the app still works, only not offline.
+  navigator.serviceWorker.register('./sw.js').catch(() => {});

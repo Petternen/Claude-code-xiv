@@ -55,6 +55,14 @@ export function fromUtm33(x: number, y: number): LatLon {
   return { lat: lat / RAD, lon: (LON0 + Math.atan2(Math.sinh(ep), Math.cos(xp))) / RAD };
 }
 
+export const toUtm = (zone: number, lat: number, lon: number): XY => toUtm33(lat, lon - (zone - 33) * 6);
+
+/** The zones differ only in which meridian they are centred on, 6° apart. */
+export const fromUtm = (zone: number, x: number, y: number): LatLon => {
+  const p = fromUtm33(x, y);
+  return { lat: p.lat, lon: p.lon + (zone - 33) * 6 };
+};
+
 /**
  * Returns a function giving UTM33 coordinates at a true-north azimuth (degrees) and distance (m).
  * UTM33 grid north is up to ~9° off true north in western Norway, so directions must go through
