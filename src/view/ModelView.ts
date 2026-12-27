@@ -1,7 +1,7 @@
 /** The terrain around the viewpoint as a model that can be turned and tilted. Loaded on demand. */
 import * as THREE from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
-import { heightAt, type Level } from '../geo/terrain';
+import { heightAt, VOID, type Level } from '../geo/terrain';
 
 const CELLS = 400;
 
@@ -53,15 +53,19 @@ export class ModelView {
       for (let i = 0; i < n; i++, k++) {
         const x = (i / CELLS - 0.5) * span;
         const z = (j / CELLS - 0.5) * span;
-        pos.set([x, heightAt(level, cx + x, cy - z) - base, z], k * 3);
+        const h = heightAt(level, cx + x, cy - z);
+        pos.set([x, h > VOID / 1e3 ? h - base : NaN, z], k * 3);
         uv.set([x / (2 * level.half) + 0.5, z / (2 * level.half) + 0.5], k * 2);
       }
     const index = new Uint32Array(CELLS * CELLS * 6);
     for (let j = 0, k = 0; j < CELLS; j++)
       for (let i = 0; i < CELLS; i++, k += 6) {
         const a = j * n + i;
+        // Beyond the edge of a paper map there is no ground to draw.
+        if ([a, a + 1, a + n, a + n + 1].some((q) => Number.isNaN(pos[q * 3 + 1]))) continue;
         index.set([a, a + n, a + 1, a + 1, a + n, a + n + 1], k);
       }
+    for (let k = 1; k < pos.length; k += 3) if (Number.isNaN(pos[k])) pos[k] = 0;
     const geometry = new THREE.BufferGeometry();
     geometry.setAttribute('position', new THREE.BufferAttribute(pos, 3));
     geometry.setAttribute('uv', new THREE.BufferAttribute(uv, 2));

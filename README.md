@@ -9,6 +9,10 @@ Se [PLAN.md](PLAN.md) for videre faser.
 - **Vis:** Velg grafikk (naturtro, digital eller kart), og slå navn, nord, trær og trehøyde av og på. Valgene huskes,
   følger med lenken og kommer med på bilder du deler.
 - **Trær:** Målte trehøyder rundt punktet, og kartotek for alle kommuner.
+- **Mine kart:** Legg til bilde av et papirkart eller en infotavle, et skjermbilde, en skanning eller en PDF. Legg samme
+  sted under kryssene i bildet og på Norgeskart, og sett 4–5 punkter. Kartet kan ligge oppå Norgeskart, brukes med GPS,
+  legges over terrenget og gi terreng uten nett. Bildene blir bare liggende på enheten.
+- **Uten nett:** Appen og utsikter du har åpnet lagres av seg selv. Last ned et område for å åpne nye punkter der.
 - **PC:** Alt kan styres fra tastaturet.
 
 | Tast | Kart | Utsikt |
@@ -27,7 +31,11 @@ Se [PLAN.md](PLAN.md) for videre faser.
 | `M` | | Terrengmodell |
 | `N` | | Se mot nord |
 | `E` | | Del eller lagre |
+| `B` | Mine kart og bruk uten nett | |
 | `Esc` | Fjern punktet | Tilbake |
+
+Når et kart plasseres: `Tab` bytter mellom bildet og kartet, piler, `+` og `-` flytter, `Enter` setter punkt, `Backspace`
+angrer og `L` lagrer. I «Terreng»: piler flytter krysset, `Enter` velger kurven under det og godtar høyden, `L` lager terrenget.
 
 ## Utvikling
 
@@ -59,5 +67,25 @@ Kartverket eller NIBIO har nye data. De trenger Python med `pyogrio`, `pyproj`, 
 - **Kommunetallene** er overhøyde fra SR16 (de høyeste trærne per arealenhet), som er høyere enn gjennomsnittstreet.
 - Trær tegnes inntil 5 km unna. Lenger borte vises skog som farge.
 - Formen på greiner og digitale kjegler er illustrasjon. Plassering og høyde kommer fra målingene.
+
+### Terreng av høydekurver
+
+Appen retter opp bildet, finner kurvene og teller dem mellom høydene du oppgir. Hver femte, tykke kurve brukes som
+kontroll av ekvidistansen. Kurver som ikke kan bestemmes, blir lilla i stedet for å få en gjettet høyde, og appen spør om de
+mest usikre.
+
+Med nett når kartet klargjøres, gjør appen resten selv: den flytter kartet på plass etter terrenget, finner ekvidistansen, leser
+av inntil 24 høyder hos Kartverket og viser typisk avvik. Uten nett skriver du høydene selv. Bruk da minst 12. Med 3–5 høyder
+kan hele lier bli feil, selv om de fleste kurvene får en høyde.
+
+Målt mot Kartverkets terrengmodell på ett kartblad (Galdhøpiggen, 1:50 000, 20 m ekvidistanse): typisk avvik er 3–4 m, både
+på rent kartbilde og på et etterlignet foto som er skjevt og ujevnt belyst. Hver tiende rute avvek 13–23 m eller mer, mest ved
+skarpe egger. Ekte foto med bretter og gjenskinn er ikke målt.
+
+### Lagring på enheten
+
+- Utsikter og kartfliser slettes fra de eldste når grensen er nådd. Nedlastede områder og egne kart slettes bare av deg,
+  men nettleseren kan tømme lageret hvis enheten er full. På iPhone bør appen legges på hjemskjermen.
+- Uten nett bruker nedlastede områder 10 m terreng. Med nett er det 1 m nærmest punktet.
 
 Utsikten er en modell. Den viser ikke skredfare, føre eller vær.

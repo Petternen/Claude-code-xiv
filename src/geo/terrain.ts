@@ -1,5 +1,6 @@
 /** Elevation levels: concentric squares around the viewpoint, fine near and coarse far away. */
 import { fromUtm33, toUtm33 } from './projection';
+import { tileX, tileY } from './tiles';
 
 export interface LevelSpec {
   /** Half the side of the square, metres. */
@@ -15,6 +16,16 @@ export interface Level extends LevelSpec {
   res: number;
   /** Row-major from the north-west corner. */
   heights: Float32Array;
+}
+
+/** Height where nothing is known, such as beyond the edge of a paper map. Far too low to ever be seen. */
+export const VOID = -1e5;
+
+/** Stored terrain with everything that stands on it. Classes and canopy have the same cells as the heights. */
+export interface Patch extends Level {
+  cover: Uint8Array;
+  canopy: Uint8Array;
+  species: Uint8Array;
 }
 
 export const FULL_LEVELS: LevelSpec[] = [
@@ -122,9 +133,6 @@ export function heightAt(l: Level, x: number, y: number): number {
 
 /** East of these longitudes an empty (0 m) cell is Sweden, Finland or Russia, not open sea. */
 const eastOfCoast = (lat: number, lon: number) => lon > (lat < 63 ? 11 : lat < 66 ? 12.5 : lat < 68.5 ? 15 : lat < 70 ? 20 : 27.5);
-
-const tileX = (lon: number, z: number) => ((lon + 180) / 360) * 2 ** z;
-const tileY = (lat: number, z: number) => ((1 - Math.asinh(Math.tan((lat * Math.PI) / 180)) / Math.PI) / 2) * 2 ** z;
 
 const LATTICE = 16;
 

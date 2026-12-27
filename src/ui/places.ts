@@ -1,5 +1,6 @@
 /** Place-name search and "what is here" lookups against Kartverket's open services. */
-import { bearing, type LatLon } from '../geo/projection';
+import { bearing, fromUtm, type LatLon } from '../geo/projection';
+import type { PlaceRow } from '../render/labels';
 
 export interface Place extends LatLon {
   name: string;
@@ -14,12 +15,22 @@ async function json(url: string, signal?: AbortSignal) {
   return r.json();
 }
 
-/** Accepts "61.636, 8.312", "61,636 8,312" and "61.636N 8.312Ø". */
+const inNorway = ({ lat, lon }: LatLon) => lat > 57 && lat < 72 && lon > 3 && lon < 33;
+
+/**
+ * Accepts "61.636, 8.312", "61,636 8,312" and "61.636N 8.312Ø", and the UTM numbers printed along the
+ * edge of paper maps with the zone first: "32V 463400 6833500".
+ */
 export function parseCoordinates(text: string): LatLon | null {
+  const u = text.trim().match(/^(3[1-6])\s*[VWX]?[\s,]+0?(\d{6})\s*[EeØø]?[\s,]+(\d{7})\s*[Nn]?$/i);
+  if (u) {
+    const p = fromUtm(Number(u[1]), Number(u[2]), Number(u[3]));
+    return inNorway(p) ? p : null;
+  }
   const m = text.trim().match(/^(\d{2}[.,]\d+)\s*°?\s*[Nn]?\s*[,;\s]\s*(\d{1,2}[.,]\d+)\s*°?\s*[EeØø]?$/);
   if (!m) return null;
   const [lat, lon] = [m[1], m[2]].map((v) => Number(v.replace(',', '.')));
-  return lat > 57 && lat < 72 && lon > 3 && lon < 33 ? { lat, lon } : null;
+  return inNorway({ lat, lon }) ? { lat, lon } : null;
 }
 
 export interface RawName {
@@ -38,6 +49,29 @@ export interface RawName {
 export async function search(text: string, near: LatLon, signal: AbortSignal): Promise<Place[]> {
   const at = parseCoordinates(text);
   if (at) return [{ ...at, name: `${at.lat.toFixed(5)}, ${at.lon.toFixed(5)}`, detail: 'Koordinater' }];
+  try {
+    return await searchOnline(text, near, signal);
+  } catch (e) {
+    if (signal.aborted) throw e;
+    return searchStored(text, near);
+  }
+}
+
+const KINDS = ['Fjell', 'Vann', 'Tettsted', 'Hytte'];
+
+/** The best known places are stored with the app and can be found without a connection. */
+async function searchStored(text: string, near: LatLon): Promise<Place[]> {
+  const rows: PlaceRow[] = await (await fetch('./places.json')).json();
+  const q = text.trim().toLowerCase();
+  return rows
+    .filter((r) => r[0].toLowerCase().startsWith(q))
+    .map(([name, kind, , lat, lon]) => ({ lat, lon, name, detail: `${KINDS[kind]} · uten nett`, dist: bearing(near, { lat, lon }).dist, exact: name.toLowerCase() === q }))
+    .sort((a, b) => Number(b.exact) - Number(a.exact) || a.dist - b.dist)
+    .slice(0, 20)
+    .map(({ lat, lon, name, detail }) => ({ lat, lon, name, detail }));
+}
+
+async function searchOnline(text: string, near: LatLon, signal: AbortSignal): Promise<Place[]> {
   const q = text.trim();
   if (q.length < 2) return [];
   const find = async (sok: string, fuzzy = false): Promise<RawName[]> => {

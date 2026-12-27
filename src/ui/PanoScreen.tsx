@@ -104,7 +104,10 @@ export function PanoScreen({ engine, view, onClose, onRetry }: Props) {
       say('Fikk ingen signaler fra bevegelsessensoren.');
     };
     setError('');
-    engine.onStatus = setStatus;
+    engine.onStatus = (s) => {
+      setStatus(s);
+      if (s.offer) setPanel(null);
+    };
     engine.onError = (e) => {
       setPanel(null);
       setError(e.message);
@@ -191,6 +194,8 @@ export function PanoScreen({ engine, view, onClose, onRetry }: Props) {
 
   const share = async (what: 'equirect' | 'view' | 'link') => {
     setPanel(null);
+    // Printed maps are usually protected by copyright, so pictures with them on stay on the device.
+    if (what !== 'link' && style === 'map' && status.draped) return say('Kartbildet ditt kan ha opphavsrett. Velg «Naturtro», eller skjul kartbildet, før du deler.');
     // On a computer, copying and downloading are quicker than the system's share dialog.
     const touch = matchMedia('(pointer: coarse)').matches;
     try {
@@ -204,7 +209,7 @@ export function PanoScreen({ engine, view, onClose, onRetry }: Props) {
         return;
       }
       setBusy(true);
-      const c = pano.current!.snapshot(what, CREDIT);
+      const c = pano.current!.snapshot(what, status.source?.kind === 'map' ? 'Terreng beregnet av høydekurver · Laget med Utsikt' : CREDIT);
       const blob = await new Promise<Blob>((ok, no) =>
         c.toBlob((b) => (b ? ok(b) : no(new Error('Bildet kunne ikke lages.'))), 'image/jpeg', 0.92),
       );
@@ -277,7 +282,7 @@ export function PanoScreen({ engine, view, onClose, onRetry }: Props) {
     return () => removeEventListener('keydown', on);
   }, []);
 
-  const working = !error && status.phase !== 'ready';
+  const working = !error && !status.offer && status.phase !== 'ready';
   const label =
     status.phase === 'loading' ? 'Henter terrenget' : status.phase === 'preview' ? 'Tegner utsikten' : 'Gjør bildet skarpere';
 
@@ -311,6 +316,24 @@ export function PanoScreen({ engine, view, onClose, onRetry }: Props) {
           <p>{error}</p>
           <button autoFocus className="primary" onClick={onRetry}>
             Prøv igjen
+          </button>
+        </div>
+      )}
+
+      {status.offer && !error && (
+        <div className="error" role="alertdialog" aria-label="Lag terreng av kartet ditt">
+          <p>
+            Får ikke kontakt med karttjenesten. Skal terrenget lages av høydekurvene på «{status.offer.name}»?
+            <small>
+              {status.offer.error !== null && `Typisk avvik er ${Math.max(1, Math.round(status.offer.error))} m. `}
+              Utsikten slutter ved kartkanten.
+            </small>
+          </p>
+          <button autoFocus className="primary" onClick={() => engine.accept()}>
+            Lag terreng
+          </button>
+          <button className="quiet" onClick={onClose}>
+            Tilbake
           </button>
         </div>
       )}
@@ -364,7 +387,7 @@ export function PanoScreen({ engine, view, onClose, onRetry }: Props) {
           </div>
         </div>
       )}
-      {panel === 'trees' && <TreePanel engine={engine} at={view.at} ready={status.phase === 'ready'} onClose={() => setPanel(null)} />}
+      {panel === 'trees' && <TreePanel engine={engine} at={view.at} ready={status.phase === 'ready'} measured={!status.source} onClose={() => setPanel(null)} />}
       {panel === 'share' && (
         <div className="panel menu" role="group" aria-label="Del">
           <button autoFocus disabled={!usable} onClick={() => share('equirect')}>
@@ -406,7 +429,10 @@ export function PanoScreen({ engine, view, onClose, onRetry }: Props) {
             Del
           </button>
         </nav>
-        <small>©Kartverket, NIBIO. Modell, viser ikke skredfare eller føre</small>
+        <small>
+          {status.source?.kind === 'map' ? `Beregnet av høydekurver på «${status.source.name}». ` : status.source ? 'Uten nett, 10 m terreng. ©Kartverket, NIBIO. ' : '©Kartverket, NIBIO. '}
+          Modell, viser ikke skredfare eller føre
+        </small>
       </footer>
       <div role="status" className="toast" data-show={!!notice}>
         {notice}

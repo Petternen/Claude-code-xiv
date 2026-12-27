@@ -9,10 +9,12 @@ interface Props {
   engine: Engine;
   at: LatLon;
   ready: boolean;
+  /** False when the terrain was made without a connection and no tree here has been measured. */
+  measured: boolean;
   onClose: () => void;
 }
 
-export function TreePanel({ engine, at, ready, onClose }: Props) {
+export function TreePanel({ engine, at, ready, measured, onClose }: Props) {
   const [all, setAll] = useState<Municipality[]>([]);
   const [here, setHere] = useState('');
   const [chosen, setChosen] = useState('');
@@ -47,7 +49,7 @@ export function TreePanel({ engine, at, ready, onClose }: Props) {
     };
   }, [at]);
   useEffect(() => {
-    if (!ready) return;
+    if (!ready || !measured) return;
     let gone = false;
     engine.localTrees().then(
       (t) => !gone && setLocal(t),
@@ -56,7 +58,7 @@ export function TreePanel({ engine, at, ready, onClose }: Props) {
     return () => {
       gone = true;
     };
-  }, [engine, ready]);
+  }, [engine, ready, measured]);
 
   const row = all.find((m) => m[0] === chosen);
   return (
@@ -106,7 +108,9 @@ export function TreePanel({ engine, at, ready, onClose }: Props) {
                 <dl>
                   <dt>Målt her</dt>
                   <dd>
-                    {!local ? (
+                    {!measured ? (
+                      'Krever nett'
+                    ) : !local ? (
                       'Måler …'
                     ) : l ? (
                       <>

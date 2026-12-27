@@ -1,72 +1,25 @@
 /** Fetches terrain for a viewpoint and spreads the rendering over a few background workers. */
 import { canopyFrom, dropFalseTrees } from '../geo/canopy';
 import { classAt, classifyCover, classifySpecies, coverUrl, mapUrl, speciesUrl, type CoverImage } from '../geo/landcover';
+import { apply } from '../geo/fit';
 import { toUtm33, type LatLon } from '../geo/projection';
+import { get, loadLevel, pixels } from '../geo/load';
+import { hasGround, sceneryFrom } from '../geo/patches';
+import { all, onStoreChange, unpack, type MapPicture } from '../store/db';
+import { drape, tileImage } from './drape';
 import {
   boundsAround,
   elevationUrl,
-  fillAbroad,
   FULL_LEVELS,
-  makeLevel,
   parseElevationTiff,
   PREVIEW_LEVELS,
   type Level,
   type LevelSpec,
+  type Patch,
 } from '../geo/terrain';
 import { bestDirection, DEFAULTS, layoutFor, type Layout, type MapImage, type Options, type SceneData, type Style } from './panorama';
 import type { Label, LocalTrees, PlaceRow } from './labels';
 import type { Request } from './worker';
-
-/** Normal answers take 1–3 s, so give up early once, then allow for a slow connection. */
-const TIMEOUTS = [9000, 30000];
-
-/** One retry: Kartverket's services occasionally leave a request hanging. */
-async function get(url: string, signal: AbortSignal): Promise<{ type: string; body: ArrayBuffer }> {
-  for (let attempt = 0; ; attempt++) {
-    const limit = new AbortController();
-    const stop = () => limit.abort();
-    const timer = setTimeout(stop, TIMEOUTS[attempt]);
-    signal.addEventListener('abort', stop);
-    try {
-      signal.throwIfAborted();
-      const r = await fetch(url, { signal: limit.signal });
-      if (!r.ok) throw new Error(`Karttjenesten svarte ${r.status}`);
-      // Read the body here, so the time limit covers the whole transfer.
-      return { type: r.headers.get('content-type') ?? '', body: await r.arrayBuffer() };
-    } catch (e) {
-      if (signal.aborted) throw e;
-      if (attempt < 1) continue;
-      if (limit.signal.aborted) throw new Error('Karttjenesten svarer ikke. Prøv igjen om litt.');
-      // The browser's own network errors are in English and say nothing useful.
-      throw e instanceof TypeError ? new Error('Får ikke kontakt med karttjenesten. Sjekk nettforbindelsen.') : e;
-    } finally {
-      clearTimeout(timer);
-      signal.removeEventListener('abort', stop);
-    }
-  }
-}
-
-async function pixels(url: string, signal: AbortSignal): Promise<{ size: number; rgba: Uint8ClampedArray }> {
-  const r = await get(url, signal);
-  if (!r.type.startsWith('image/')) throw new Error('Karttjenesten svarte ikke med et bilde');
-  const bmp = await createImageBitmap(new Blob([r.body], { type: r.type }), { colorSpaceConversion: 'none', premultiplyAlpha: 'none' });
-  const c = document.createElement('canvas');
-  c.width = bmp.width;
-  c.height = bmp.height;
-  const g = c.getContext('2d', { willReadFrequently: true })!;
-  g.drawImage(bmp, 0, 0);
-  bmp.close();
-  return { size: c.width, rgba: g.getImageData(0, 0, c.width, c.height).data };
-}
-
-async function loadLevel(x: number, y: number, spec: LevelSpec, signal: AbortSignal): Promise<Level> {
-  const r = await get(elevationUrl(boundsAround(x, y, spec.half), spec.size), signal);
-  const { width, height, data } = parseElevationTiff(r.body);
-  if (width !== spec.size || height !== spec.size) throw new Error('Høydedata har feil størrelse');
-  const level = makeLevel(x, y, spec, data);
-  await fillAbroad(level, async (u) => (await pixels(u, signal)).rgba);
-  return level;
-}
 
 let places: Promise<PlaceRow[]> | null = null;
 
@@ -180,6 +133,12 @@ export interface Status {
   ground: number | null;
   /** Set when a usable picture is shown but something is missing. */
   warning?: string;
+  /** Without a connection: a paper map that terrain can be made from, waiting for a yes. */
+  offer?: { name: string; error: number | null };
+  /** Where the terrain comes from when it was not fetched for this very point. */
+  source?: { kind: 'area' | 'map'; name: string };
+  /** A picture of the user's own map lies on the terrain. */
+  draped?: boolean;
 }
 
 const mobile = matchMedia('(pointer: coarse)').matches;
@@ -197,6 +156,8 @@ export class Engine {
   private options: Options = DEFAULTS;
   private treesLoaded = false;
   private treeData: Promise<TreeData> | null = null;
+  private failed: Error | null = null;
+  private readonly unwatch = onStoreChange(() => (this.mapsLoaded = false));
   private status: Status = { phase: 'loading', progress: 0, ground: null };
   onStatus: (s: Status) => void = () => {};
   onLabels: (l: Label[]) => void = () => {};
@@ -219,6 +180,7 @@ export class Engine {
     this.sink = sink;
     this.options = options;
     this.onStatus(this.status);
+    if (this.failed) this.onError(this.failed);
     if (this.scene) void this.redraw();
   }
 
@@ -278,8 +240,59 @@ export class Engine {
       if (missing) this.set({ warning: 'Noen kartdata mangler. Bildet er grovere enn vanlig.' });
       await this.redraw();
     } catch (e) {
-      if (!signal.aborted) this.onError(e instanceof Error ? e : new Error(String(e)));
+      if (signal.aborted) return;
+      try {
+        if (!this.scene && (await this.withoutNetwork())) return;
+      } catch {
+        // Unreadable storage: the original error says what matters.
+      }
+      if (signal.aborted) return;
+      const lost = e instanceof Error && e.message.startsWith('Får ikke kontakt') && !this.scene;
+      this.fail(lost ? new Error('Får ikke kontakt med karttjenesten, og stedet er ikke lagret. Last ned området under «Mine kart» når du har nett.') : e);
     }
+  }
+
+  private fail(e: unknown): void {
+    this.failed = e instanceof Error ? e : new Error(String(e));
+    this.onError(this.failed);
+  }
+
+  /** Falls back to a downloaded area, or offers to use the contour lines of a paper map. */
+  private async withoutNetwork(): Promise<boolean> {
+    for (const a of await all('areas')) {
+      const patches = a.patches.map(unpack);
+      // The coarse surroundings reach far, but only the detailed squares are worth standing in.
+      if (!hasGround(patches.filter((p) => p.half <= 5120), this.origin)) continue;
+      this.useStored(patches, { kind: 'area', name: a.name });
+      return true;
+    }
+    const maps = await all('maps');
+    const map = maps.find((m) => m.terrain && hasGround([m.terrain], this.origin));
+    if (!map) {
+      const [x, y] = this.xy;
+      const near = maps.find((m) => {
+        const [u, v] = apply(m.toPx, [x, y]);
+        return u >= 0 && v >= 0 && u < m.width && v < m.height;
+      });
+      if (!near) return false;
+      this.fail(new Error(`Får ikke kontakt med karttjenesten. «${near.name}» dekker stedet, men har ikke terreng ennå. Lag det under «Mine kart».`));
+      return true;
+    }
+    this.accept = () => this.useStored([map.terrain!], { kind: 'map', name: map.name });
+    this.set({ offer: { name: map.name, error: map.checked } });
+    return true;
+  }
+
+  /** Makes the terrain that was offered. */
+  accept: () => void = () => {};
+
+  private useStored(patches: Patch[], source: Status['source']): void {
+    if (this.abort.signal.aborted) return;
+    this.detailed = true;
+    this.use({ origin: this.origin, ...sceneryFrom(patches, this.origin), maps: [] });
+    this.treesLoaded = true;
+    this.set({ offer: undefined, source });
+    void this.redraw();
   }
 
   private use(scene: SceneData): void {
@@ -359,6 +372,7 @@ export class Engine {
   /** Trees measured by laser within about 1 km: spruce, pine and broadleaf. */
   async localTrees(): Promise<(LocalTrees | null)[]> {
     if (!this.detailed) throw new Error('Terrenget lastes fortsatt');
+    if (this.status.source) throw new Error('Trærne er ikke målt her');
     if (!this.treesLoaded) await this.loadTrees();
     return this.pool.run({ type: 'trees' });
   }
@@ -367,14 +381,22 @@ export class Engine {
     const scene = this.scene;
     if (!scene || this.mapsLoaded) return;
     this.set({ progress: 0, phase: this.detailed ? 'detail' : 'preview' });
-    const maps = await Promise.all(
-      scene.levels.map((l): Promise<MapImage | null> => pixels(mapUrl(this.bbox(l), 1024), this.abort.signal).catch(() => null)),
+    const { signal } = this.abort;
+    const own = (await all('maps').catch((): MapPicture[] => [])).filter((m) => m.visible);
+    const base = await Promise.all(
+      scene.levels.map((l): Promise<MapImage | null> => {
+        // Stored terrain means there is no connection, but the map tiles of the area may be there.
+        if (this.status.source) return l.half <= 5120 ? tileImage(l, 1024, signal).catch(() => null) : Promise.resolve(null);
+        return pixels(mapUrl(this.bbox(l), 1024), signal).catch(() => null);
+      }),
     );
+    const { maps, draped } = await drape(scene.levels, base, own);
     // A finer scene has replaced this one; its own redraw will fetch maps again.
     if (scene.levels !== this.scene?.levels || this.abort.signal.aborted) return;
-    if (maps.some((m) => !m)) this.set({ warning: 'Deler av kartet kunne ikke hentes.' });
+    this.set({ draped });
+    if (!this.status.source && base.some((m) => !m)) this.set({ warning: 'Deler av kartet kunne ikke hentes.' });
     this.scene = { ...this.scene, maps };
-    this.mapsLoaded = maps.every(Boolean);
+    this.mapsLoaded = !!this.status.source || base.every(Boolean);
     this.pool.setScene(this.scene);
   }
 
@@ -424,7 +446,9 @@ export class Engine {
     const i = this.scene.levels.findIndex((l) => l.half === 5120);
     const level = this.scene.levels[i];
     const map = options.style === 'map' ? this.scene.maps[i] : null;
-    if (map) return { level, size: map.size, rgba: new Uint8ClampedArray(map.rgba) };
+    // Holes in the map show the ordinary ground, which only the renderer can paint.
+    const whole = map?.rgba.every((v, k) => k % 4 !== 3 || v > 127);
+    if (map && whole) return { level, size: map.size, rgba: new Uint8ClampedArray(map.rgba) };
     const size = 1024;
     return { level, size, rgba: await this.pool.run({ type: 'overhead', options, level: i, size }) };
   }
@@ -432,6 +456,7 @@ export class Engine {
   dispose(): void {
     this.job++;
     this.abort.abort();
+    this.unwatch();
     this.pool.dispose();
   }
 }

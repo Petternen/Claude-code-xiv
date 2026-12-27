@@ -1,22 +1,26 @@
 import * as maplibregl from 'maplibre-gl';
 import 'maplibre-gl/dist/maplibre-gl.css';
 import mapWorker from 'maplibre-gl/dist/maplibre-gl-worker.mjs?worker&url';
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { lazy, Suspense, useCallback, useEffect, useRef, useState } from 'react';
 import type { LatLon } from '../geo/projection';
 import { insideNorway } from '../geo/terrain';
+import { TILE_LAYERS } from '../geo/tiles';
+import type { MapPicture } from '../store/db';
 import { Icon } from './icons';
+import { openFile, type Imported } from './importPicture';
+import { extent, Library } from './Library';
+import { mapStyle } from './mapStyle';
+import { useMapPictures, useOverlays } from './overlay';
 import { nameNear, recentPlaces, remember, search, type Place } from './places';
 import { useNotice } from './useNotice';
 
 maplibregl.setWorkerUrl(mapWorker);
 
-const STYLES = [
-  ['topo', 'Norgeskart'],
-  ['toporaster', 'Turkart'],
-  ['topograatone', 'Gråtone'],
-] as const;
+// Only needed when a map picture is added, so they stay out of the first download.
+const PlaceMap = lazy(() => import('./PlaceMap').then((m) => ({ default: m.PlaceMap })));
+const ContourEditor = lazy(() => import('./ContourEditor').then((m) => ({ default: m.ContourEditor })));
 
-const tiles = (layer: string) => `https://cache.kartverket.no/v1/wmts/1.0.0/${layer}/default/webmercator/{z}/{y}/{x}.png`;
+type Dialog = { kind: 'library' } | { kind: 'place'; from: Imported | MapPicture; start: LatLon } | { kind: 'terrain'; map: MapPicture };
 
 const POSITION = 'utsikt.map';
 const LONG_PRESS = 450;
@@ -45,7 +49,13 @@ export function MapScreen({ hidden, focus, onPoint, onOpen }: Props) {
   /** The text the current hits belong to, and whether Enter was pressed before they arrived. */
   const found = useRef('');
   const eager = useRef(false);
-  const [notice, say] = useNotice(4000);
+  const [notice, say] = useNotice(6000);
+  const [dialog, setDialog] = useState<Dialog | null>(null);
+  const [ready, setReady] = useState<maplibregl.Map | null>(null);
+  const pictures = useMapPictures();
+  useOverlays(ready, pictures);
+  const watching = useRef<number | null>(null);
+  useEffect(() => () => void (watching.current !== null && navigator.geolocation.clearWatch(watching.current)), []);
 
   const place = useCallback((p: LatLon) => {
     if (!map.current) return;
@@ -91,16 +101,11 @@ export function MapScreen({ hidden, focus, onPoint, onOpen }: Props) {
       dragRotate: false,
       pitchWithRotate: false,
       attributionControl: { compact: false },
-      style: {
-        version: 8,
-        sources: Object.fromEntries(
-          STYLES.map(([id]) => [id, { type: 'raster', tiles: [tiles(id)], tileSize: 256, maxzoom: 18, attribution: '©Kartverket' }]),
-        ),
-        layers: STYLES.map(([id], i) => ({ id, type: 'raster', source: id, layout: { visibility: i ? 'none' : 'visible' } })),
-      },
+      style: mapStyle(0),
     });
     m.touchZoomRotate.disableRotation();
     map.current = m;
+    m.once('style.load', () => setReady(m));
 
     let timer = 0;
     let pressed = 0;
@@ -139,32 +144,37 @@ export function MapScreen({ hidden, focus, onPoint, onOpen }: Props) {
       cancel();
       m.remove();
       map.current = null;
+      setReady(null);
       marker.current = null;
     };
   }, []);
 
   function locate(report = true) {
     if (!navigator.geolocation) return say('Enheten kan ikke finne posisjonen.');
-    navigator.geolocation.getCurrentPosition(
+    // Keeps following, so the dot also moves along on your own map. Only the first answer moves the view.
+    if (watching.current !== null) navigator.geolocation.clearWatch(watching.current);
+    let first = true;
+    watching.current = navigator.geolocation.watchPosition(
       ({ coords }) => {
         const m = map.current;
         if (!m) return;
-        if (!insideNorway(coords.latitude, coords.longitude)) return report && say('Du er utenfor området kartet dekker.');
+        if (!insideNorway(coords.latitude, coords.longitude)) return first && report && say('Du er utenfor området kartet dekker.');
         if (!me.current) {
           const dot = document.createElement('div');
           dot.className = 'me';
           me.current = new maplibregl.Marker({ element: dot });
         }
         me.current.setLngLat([coords.longitude, coords.latitude]).addTo(m);
-        m.flyTo({ center: [coords.longitude, coords.latitude], zoom: 13 });
+        if (first) m.flyTo({ center: [coords.longitude, coords.latitude], zoom: 13 });
+        first = false;
       },
-      () => report && say('Fikk ikke tilgang til posisjonen.'),
-      { enableHighAccuracy: true, timeout: 10000, maximumAge: 60000 },
+      () => first && report && say('Fikk ikke tilgang til posisjonen.'),
+      { enableHighAccuracy: true, timeout: 20000, maximumAge: 10000 },
     );
   }
 
   useEffect(() => {
-    STYLES.forEach(([id], i) => {
+    TILE_LAYERS.forEach(([id], i) => {
       const m = map.current;
       if (!m) return;
       const set = () => m.setLayoutProperty(id, 'visibility', i === layer ? 'visible' : 'none');
@@ -231,6 +241,10 @@ export function MapScreen({ hidden, focus, onPoint, onOpen }: Props) {
   useEffect(() => {
     if (hidden) return;
     const on = (e: KeyboardEvent) => {
+      if (dialog) {
+        if (dialog.kind === 'library' && e.key === 'Escape') setDialog(null);
+        return;
+      }
       if (typing() || e.ctrlKey || e.metaKey || e.altKey) return;
       if (e.key === '/') {
         e.preventDefault();
@@ -242,7 +256,8 @@ export function MapScreen({ hidden, focus, onPoint, onOpen }: Props) {
         marker.current?.remove();
         setPoint(null);
         onPoint(null);
-      } else if (e.key.toLowerCase() === 'k') setLayer((l) => (l + 1) % STYLES.length);
+      } else if (e.key.toLowerCase() === 'k') setLayer((l) => (l + 1) % TILE_LAYERS.length);
+      else if (e.key.toLowerCase() === 'b') setDialog({ kind: 'library' });
       else if (e.key.startsWith('Arrow') && !box.current?.contains(document.activeElement)) {
         const d = 120;
         const by = { ArrowLeft: [-d, 0], ArrowRight: [d, 0], ArrowUp: [0, -d], ArrowDown: [0, d] }[e.key];
@@ -252,7 +267,17 @@ export function MapScreen({ hidden, focus, onPoint, onOpen }: Props) {
     };
     addEventListener('keydown', on);
     return () => removeEventListener('keydown', on);
-  }, [hidden, point, choose, onPoint]);
+  }, [hidden, point, choose, onPoint, dialog]);
+
+  const go = (at: LatLon, side: number) => {
+    const w = Math.min(box.current!.clientWidth, box.current!.clientHeight);
+    const metres = (side * 1000) / (w * 0.9);
+    map.current?.jumpTo({ center: [at.lon, at.lat], zoom: Math.log2((78271.5 * Math.cos((at.lat * Math.PI) / 180)) / metres) });
+  };
+  const shown = () => {
+    const b = map.current!.getBounds();
+    return extent({ west: b.getWest(), east: b.getEast(), south: b.getSouth(), north: b.getNorth() });
+  };
 
   return (
     <main className="map-screen" inert={hidden}>
@@ -311,8 +336,11 @@ export function MapScreen({ hidden, focus, onPoint, onOpen }: Props) {
         )}
       </form>
       <div className="map-tools">
-        <button onClick={() => setLayer((l) => (l + 1) % STYLES.length)} aria-label={`Kartlag: ${STYLES[layer][1]}. Bytt`}>
+        <button onClick={() => setLayer((l) => (l + 1) % TILE_LAYERS.length)} aria-label={`Kartlag: ${TILE_LAYERS[layer][1]}. Bytt`}>
           <Icon name="layers" />
+        </button>
+        <button onClick={() => setDialog((d) => (d ? null : { kind: 'library' }))} aria-expanded={dialog?.kind === 'library'} aria-label="Mine kart og bruk uten nett">
+          <Icon name="picture" />
         </button>
         <button onClick={() => locate()} aria-label="Finn posisjonen min">
           <Icon name="locate" />
@@ -330,7 +358,7 @@ export function MapScreen({ hidden, focus, onPoint, onOpen }: Props) {
             Se utsikten
           </button>
         </section>
-      ) : (
+      ) : dialog ? null : (
         <p className="hint">
           <span className="touch">Hold fingeren på kartet for å se utsikten derfra</span>
           <span className="desk">
@@ -338,6 +366,54 @@ export function MapScreen({ hidden, focus, onPoint, onOpen }: Props) {
           </span>
         </p>
       )}
+      {dialog?.kind === 'library' && map.current && (
+        <Library
+          pictures={pictures}
+          shown={shown()}
+          layer={layer}
+          say={say}
+          onClose={() => setDialog(null)}
+          onGo={(at, side) => {
+            go(at, side);
+            if (matchMedia('(max-width: 700px)').matches) setDialog(null);
+          }}
+          onPlace={(m) => setDialog({ kind: 'place', from: m, start: extent(m.corners).centre })}
+          onTerrain={(m) => setDialog({ kind: 'terrain', map: m })}
+          onFile={(f) => {
+            const c = map.current!.getCenter();
+            openFile(f).then(
+              (from) => setDialog({ kind: 'place', from, start: point ?? { lat: c.lat, lon: c.lng } }),
+              (e: Error) => say(e.message),
+            );
+          }}
+        />
+      )}
+      <Suspense>
+        {dialog?.kind === 'place' && (
+          <PlaceMap
+            from={dialog.from}
+            start={dialog.start}
+            layer={layer}
+            onClose={() => setDialog({ kind: 'library' })}
+            onDone={(m) => {
+              const e = extent(m.corners);
+              go(e.centre, e.side);
+              setDialog({ kind: 'library' });
+              say('Kartet er lagt på. Velg «Terreng» for å bruke høydekurvene uten nett.');
+            }}
+          />
+        )}
+        {dialog?.kind === 'terrain' && (
+          <ContourEditor
+            map={dialog.map}
+            onClose={() => setDialog({ kind: 'library' })}
+            onDone={(s) => {
+              setDialog({ kind: 'library' });
+              say(s);
+            }}
+          />
+        )}
+      </Suspense>
       <div role="status" className="toast" data-show={!!notice}>
         {notice}
       </div>

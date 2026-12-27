@@ -87,9 +87,12 @@ Ved lav sikkerhet går appen alltid til manuell justering i stedet for å gjette
 2. **Tur og realisme:**
    - **Bygget:** navn med avstand på synlige steder, nordlinje og kompassrose, tre grafikkstiler, skygger, trær og
      bygninger i målt høyde, og trekartotek for alle kommuner. Alt kan slås av og på.
-   - **Gjenstår:** sol og skygge etter dato, GPX-rute og bruk uten nett.
+   - **Gjenstår:** sol og skygge etter dato, og GPX-rute.
    - Et navn vises bare når stedet er synlig fra punktet.
 3. **Foto av kart:** oppretting, automatisk plassering og godkjenning.
+   - **Bygget:** manuell plassering, oppretting av skrå bilder, eget kart over Norgeskart og terreng, terreng av høydekurver
+     og bruk uten nett. Alt skjer på enheten.
+   - **Gjenstår:** automatisk plassering.
    - Median plasseringsfeil under 50 m på minst ti testfoto. Ingen feilplassering uten varsel.
 4. **Finpuss:** animert rundtur, sammenligning av to utsiktspunkter og delbare turer.
 
@@ -106,7 +109,7 @@ Ved lav sikkerhet går appen alltid til manuell justering i stedet for å gjette
 
 - «©Kartverket» legges på kart og alle eksporter (CC BY 4.0, https://www.kartverket.no/api-og-data/vilkar-for-bruk).
 - Trykte turkart kan være åndsverk (åndsverkloven § 2 bokstav k). § 26 tillater enkelte eksemplar til privat bruk.
-  Kartfoto lagres derfor bare på brukerens enhet. Delte bilder viser terreng fra Kartverket, ikke kartfotoet.
+  Kartfoto lagres derfor bare på brukerens enhet. Delte bilder viser terrenget, ikke kartfotoet. Appen stopper deling når kartfotoet er synlig.
 
 ## Sikkerhet på tur
 
