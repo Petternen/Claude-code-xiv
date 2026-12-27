@@ -12,6 +12,9 @@ Se [PLAN.md](PLAN.md) for videre faser.
 - **Mine kart:** Legg til bilde av et papirkart eller en infotavle, et skjermbilde, en skanning eller en PDF. Legg samme
   sted under kryssene i bildet og på Norgeskart, og sett 4–5 punkter. Kartet kan ligge oppå Norgeskart, brukes med GPS,
   legges over terrenget og gi terreng uten nett. Bildene blir bare liggende på enheten.
+- **Målestokk eller kmruter:** Merk to steder på bildet og skriv avstanden, enten cm på papiret og målestokk eller km i
+  terrenget. Da holder ett kjent sted. Eller merk hjørnene i et felt av rutenettet. Det retter også opp skrå foto, og med
+  koordinatene fra kartkanten trengs verken Norgeskart eller nett. PDF-er har papirstørrelsen med seg, så der holder målestokken.
 - **Uten nett:** Appen og utsikter du har åpnet lagres av seg selv. Last ned et område for å åpne nye punkter der.
 - **PC:** Alt kan styres fra tastaturet.
 
@@ -35,7 +38,7 @@ Se [PLAN.md](PLAN.md) for videre faser.
 | `Esc` | Fjern punktet | Tilbake |
 
 Når et kart plasseres: `Tab` bytter mellom bildet og kartet, piler, `+` og `-` flytter, `Enter` setter punkt, `Backspace`
-angrer og `L` lagrer. I «Terreng»: piler flytter krysset, `Enter` velger kurven under det og godtar høyden, `L` lager terrenget.
+angrer, `M` bytter mellom punkter, målestokk og kmruter, og `L` lagrer. I «Terreng»: piler flytter krysset, `Enter` velger kurven under det og godtar høyden, `L` lager terrenget.
 
 ## Utvikling
 

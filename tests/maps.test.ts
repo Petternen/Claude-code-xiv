@@ -2,9 +2,10 @@ import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
 import { doubtful, findLines, level, rectify, terrainFrom, type Known, type Picture } from '../src/geo/contours';
 import { apply, fit, invert, quality, type Matrix, type Tie } from '../src/geo/fit';
+import { parseCorner, parseScale, place, zoneOf } from '../src/geo/gauge';
 import { Cover } from '../src/geo/landcover';
 import { hasGround, sceneryFrom } from '../src/geo/patches';
-import { fromUtm33, toUtm33, type XY } from '../src/geo/projection';
+import { fromUtm, fromUtm33, toUtm33, type XY } from '../src/geo/projection';
 import { VOID, type Patch } from '../src/geo/terrain';
 import { refine, seed } from '../src/geo/seed';
 import { trim } from '../src/geo/trim';
@@ -211,5 +212,55 @@ describe('heights from measured ground', { timeout: 40000 }, () => {
   });
   it('gives up when the picture lies in the wrong place', () => {
     expect(seed(l, s, measured((x, y) => ground(y + 150, SIZE - x)), [5, 10, 20, 25, 50, 100])).toBeNull();
+  });
+});
+
+describe('placing by scale or grid', () => {
+  // A flat scan in zone 32: 2.5 m per pixel with grid north straight up.
+  const [E, N32] = [463000, 6834000];
+  const utm = (x: number, y: number): XY => {
+    const p = fromUtm(32, x, y);
+    return toUtm33(p.lat, p.lon);
+  };
+  const scan = (px: XY): XY => utm(E + px[0] * 2.5, N32 - px[1] * 2.5);
+  const miss = (m: Matrix, px: XY, true33: XY) => {
+    const got = apply(invert(m), px);
+    return Math.hypot(got[0] - true33[0], got[1] - true33[1]);
+  };
+
+  it('places a scan from a measured distance and one known place', () => {
+    // 10 cm at 1:50 000 is 5 km, which is 2000 pixels here.
+    const p = place([{ px: [700, 900], utm: scan([700, 900]) }], { kind: 'scale', px: [[100, 200], [2100, 200]], metres: (10 / 100) * parseScale('1:50 000')! });
+    expect(miss(p.toPx!, [3000, 2800], scan([3000, 2800]))).toBeLessThan(3);
+  });
+
+  it('straightens a tilted photo from the grid and its printed numbers alone', () => {
+    const tilted: Matrix = [0.4, 0.03, 50, -0.02, 0.42, 80, 3e-5, 5e-5, 1];
+    const see32 = (x: number, y: number) => apply(tilted, [x - E, N32 - y]);
+    const px = ([[0, 0], [5000, 0], [5000, 5000], [0, 5000]] as XY[]).map(([x, y]) => see32(E + x, N32 - y));
+    const p = place([], { kind: 'grid', px, across: 5000, down: 5000, corner: parseCorner('32V 463 6834', 33) });
+    expect(miss(p.toPx!, see32(E + 7000, N32 - 2500), utm(E + 7000, N32 - 2500))).toBeLessThan(3);
+    // The same with one known place instead of the numbers.
+    const q = place([{ px: see32(E + 1200, N32 - 3100), utm: utm(E + 1200, N32 - 3100) }], { kind: 'grid', px, across: 5000, down: 5000, corner: null });
+    expect(miss(q.toPx!, see32(E + 7000, N32 - 2500), utm(E + 7000, N32 - 2500))).toBeLessThan(3);
+  });
+
+  it('tells when the points and the stated distance disagree', () => {
+    const own = ([[300, 300], [2500, 2300]] as XY[]).map((px) => ({ px, utm: scan(px) }));
+    expect(place(own, { kind: 'scale', px: [[100, 200], [2100, 200]], metres: 5000 }).ratio).toBeCloseTo(1, 2);
+    expect(place(own, { kind: 'scale', px: [[100, 200], [2100, 200]], metres: 2500 }).ratio).toBeCloseTo(2, 1);
+  });
+
+  it('needs a known place', () => {
+    expect(place([], { kind: 'scale', px: [[0, 0], [100, 0]], metres: 500 }).toPx).toBeNull();
+  });
+
+  it('reads the ways people write it', () => {
+    expect(['50000', '1:50 000', '1 : 50.000'].map(parseScale)).toEqual([50000, 50000, 50000]);
+    expect(parseScale('abc')).toBeNull();
+    expect(parseCorner('463 6834', 32)).toEqual({ zone: 32, x: 463000, y: 6834000 });
+    expect(parseCorner('6834000 463000', 32)).toEqual({ zone: 32, x: 463000, y: 6834000 });
+    expect(parseCorner('463 683', 32)).toBeNull();
+    expect([zoneOf({ lat: 60.4, lon: 5.3 }), zoneOf({ lat: 59.9, lon: 10.7 }), zoneOf({ lat: 69.6, lon: 18.9 }), zoneOf({ lat: 70, lon: 25.8 })]).toEqual([32, 32, 34, 35]);
   });
 });

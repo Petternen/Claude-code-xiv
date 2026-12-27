@@ -203,6 +203,12 @@ kbd { font: 500 12px/1 system-ui, sans-serif; padding: 4px 6px; border-radius: 4
 .editor select, .editor input:not([type='range']) { font: inherit; color: inherit; height: 40px; padding: 0 8px; border-radius: 8px; border: 1px solid var(--edge); background: #fff; }
 .fields { display: flex; gap: 8px 20px; padding: 4px 16px 12px; overflow-x: auto; font-size: 14px; }
 .fields label { flex: none; }
+.fields.wrap { flex-wrap: wrap; align-items: center; }
+.fields .segments { margin: 0; flex: 0 1 340px; }
+.fields .segments button { padding: 0 12px; }
+.fields .short { width: 56px; }
+.fields .medium { width: 96px; }
+.fields .long { width: 168px; }
 .fields input[type='number'] { width: 60px; }
 .fields input[type='range'] { width: 104px; accent-color: var(--action); }
 .split { flex: 1; min-height: 0; display: grid; grid-template-rows: 1fr 1fr; gap: 4px; background: var(--ink); }

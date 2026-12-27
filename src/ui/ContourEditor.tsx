@@ -287,13 +287,28 @@ export function ContourEditor({ map, onDone, onClose }: Props) {
       <div className="fields">
         <label>
           Ekvidistanse
-          <select value={interval} onChange={(e) => setOptions({ ...options, interval: Number(e.target.value) })}>
+          <input
+            key={interval}
+            type="number"
+            inputMode="decimal"
+            list="intervals"
+            min={1}
+            max={200}
+            step="any"
+            defaultValue={interval}
+            onKeyDown={(e) => e.key === 'Enter' && e.currentTarget.blur()}
+            onBlur={(e) => {
+              const v = Number(e.target.value);
+              if (v >= 1 && v <= 200) setOptions((o) => ({ ...o, interval: v }));
+              else e.target.value = String(interval);
+            }}
+          />
+          m
+          <datalist id="intervals">
             {INTERVALS.map((v) => (
-              <option key={v} value={v}>
-                {v} m
-              </option>
+              <option key={v} value={v} />
             ))}
-          </select>
+          </datalist>
         </label>
         <label>
           Følsomhet

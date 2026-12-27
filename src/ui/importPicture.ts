@@ -34,6 +34,8 @@ export async function openFile(file: File): Promise<Imported> {
         const viewport = p.getViewport({ scale: LONGEST / Math.max(one.width, one.height) });
         const [canvas, canvasContext] = canvasOf(viewport.width, viewport.height);
         await p.render({ canvas, canvasContext, viewport }).promise;
+        // A PDF knows its size on paper, so nothing has to be measured when the scale is given.
+        canvas.dataset.cm = String((one.width / 72) * 2.54);
         return canvas;
       },
     };
