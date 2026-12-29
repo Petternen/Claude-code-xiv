@@ -1,6 +1,9 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { minutesTo } from '../geo/gpx';
+import { clock, DISC, horizonAt, sunAt, utcOf, type Moment } from '../geo/sun';
 import type { Engine, Status } from '../render/engine';
 import type { Style } from '../render/panorama';
+import type { StoredRoute } from '../store/db';
 import { tagAs360 } from '../view/exif360';
 import type { ModelView } from '../view/ModelView';
 import { PanoView } from '../view/PanoView';
@@ -8,6 +11,9 @@ import type { Layers } from '../view/overlay';
 import { Compass } from './Compass';
 import { Icon } from './icons';
 import { saveView, toHash, type View } from './link';
+import { NEAR, nextStop, RoutePanel } from './RoutePanel';
+import { locateOn, stand } from './routes';
+import { dateText, firstMoment, shift, shiftDay, SunPanel } from './SunPanel';
 import { TreePanel } from './TreePanel';
 import { useNotice } from './useNotice';
 
@@ -26,20 +32,25 @@ const TOGGLES: [keyof Layers, string][] = [
   ['north', 'Nord'],
   ['trees', 'Trær'],
   ['treeHeights', 'Farge etter trehøyde'],
+  ['sunPath', 'Solbane og klokkeslett'],
+  ['route', 'Rute'],
 ];
 const decimal = (h: number) => String(h).replace('.', ',');
 const format = (h: number) => `${decimal(h)} m`;
 
-type Panel = 'height' | 'share' | 'show' | 'trees';
+type Panel = 'height' | 'share' | 'show' | 'trees' | 'sun' | 'route';
 
 interface Props {
   engine: Engine;
   view: View;
+  routes: StoredRoute[];
+  /** Opens another viewpoint in place of this one. */
+  onMove: (v: View) => void;
   onClose: () => void;
   onRetry: () => void;
 }
 
-export function PanoScreen({ engine, view, onClose, onRetry }: Props) {
+export function PanoScreen({ engine, view, routes, onMove, onClose, onRetry }: Props) {
   const canvas = useRef<HTMLCanvasElement>(null);
   const modelCanvas = useRef<HTMLCanvasElement>(null);
   const overlay = useRef<HTMLCanvasElement>(null);
@@ -53,17 +64,27 @@ export function PanoScreen({ engine, view, onClose, onRetry }: Props) {
   const [height, setHeight] = useState(view.eyeHeight);
   const [motion, setMotion] = useState(false);
   const [showModel, setShowModel] = useState(false);
-  const [panel, setPanel] = useState<Panel | null>(null);
+  const [panel, setPanel] = useState<Panel | null>(view.route?.panel ? 'route' : null);
+  const [moment, setMoment] = useState<Moment | null>(view.moment ?? null);
   const [notice, say] = useNotice(4500);
   const [busy, setBusy] = useState(false);
 
-  const flip = (p: Panel) => setPanel((open) => (open === p ? null : p));
+  const horizon = status.horizon ?? null;
+  const shownRoutes = useMemo(() => routes.filter((r) => r.visible), [routes]);
+  const here = useMemo(() => locateOn(shownRoutes, view.at, view.route), [shownRoutes, view]);
 
-  const current = useRef({ height, style, layers });
-  current.current = { height, style, layers };
+  const flip = (p: Panel) => {
+    // Choosing the sun means wanting to see it, so it starts at once.
+    if (p === 'sun' && panel !== 'sun' && !moment) setMoment(firstMoment(view.at, horizon));
+    setPanel((open) => (open === p ? null : p));
+  };
+  const turnClock = (f: (m: Moment) => Moment) => setMoment((m) => (m ? f(m) : firstMoment(view.at, horizon)));
+
+  const current = useRef({ height, style, layers, moment });
+  current.current = { height, style, layers, moment };
   const options = () => {
-    const { height: eyeHeight, style: st, layers: l } = current.current;
-    return { eyeHeight, style: st, trees: l.trees, treeHeights: l.trees && l.treeHeights };
+    const { height: eyeHeight, style: st, layers: l, moment: m } = current.current;
+    return { eyeHeight, style: st, trees: l.trees, treeHeights: l.trees && l.treeHeights, sun: m && sunAt(utcOf(m), view.at) };
   };
   const toggle = (key: keyof Layers) =>
     setLayers((l) => {
@@ -73,7 +94,7 @@ export function PanoScreen({ engine, view, onClose, onRetry }: Props) {
       return next;
     });
   const hash = useCallback(
-    () => toHash({ at: view.at, eyeHeight: current.current.height, look: pano.current?.look ?? view.look, style: current.current.style, layers: current.current.layers }),
+    () => toHash({ at: view.at, eyeHeight: current.current.height, look: pano.current?.look ?? view.look, style: current.current.style, layers: current.current.layers, moment: current.current.moment ?? undefined }),
     [view],
   );
 
@@ -116,12 +137,18 @@ export function PanoScreen({ engine, view, onClose, onRetry }: Props) {
       p.labels = l;
       p.paint();
     };
+    engine.onTrails = (t) => {
+      p.trails = t;
+      p.paint();
+    };
+    p.sun = options().sun;
     engine.attach(p, options());
     return () => {
       clearTimeout(timer);
       engine.onStatus = () => {};
       engine.onError = () => {};
       engine.onLabels = () => {};
+      engine.onTrails = () => {};
       engine.detach();
       p.dispose();
       pano.current = null;
@@ -132,10 +159,46 @@ export function PanoScreen({ engine, view, onClose, onRetry }: Props) {
     const t = setTimeout(() => engine.change(options()), 120);
     if (pano.current) {
       pano.current.layers = layers;
+      pano.current.sun = options().sun;
       pano.current.paint();
     }
     return () => clearTimeout(t);
-  }, [engine, height, style, layers]);
+  }, [engine, height, style, layers, moment]);
+  useEffect(() => {
+    const p = pano.current;
+    if (!p) return;
+    p.sunPath = null;
+    if (moment) {
+      const points = Array.from({ length: 145 }, (_, i) => {
+        const minutes = i * 10;
+        const s = sunAt(utcOf({ day: moment.day, minutes }), view.at);
+        return { ...s, minutes, seen: s.el + DISC >= Math.max(0, horizonAt(horizon, s.az)) };
+      });
+      p.sunPath = { points, now: sunAt(utcOf(moment), view.at) };
+    }
+    p.paint();
+  }, [moment, horizon, view]);
+  useEffect(() => {
+    engine.setRoutes(layers.route ? shownRoutes.map((r) => r.points.map((q) => [q.lat, q.lon, q.gap ? 1 : 0])) : []);
+  }, [engine, shownRoutes, layers.route]);
+
+  /** Walks to another place on the route. The clock, when in use, moves along with you. */
+  const walkTo = (metres: number | null) => {
+    if (!here || metres === null) return;
+    const { at, az } = stand(here, metres);
+    const { profile } = here.route;
+    const later = profile && here.off <= NEAR ? Math.round(minutesTo(profile, metres) - minutesTo(profile, here.metres)) : 0;
+    onMove({
+      at,
+      eyeHeight: height,
+      look: { ...(pano.current?.look ?? view.look), ...(az !== null && { az, el: -5 }) },
+      style,
+      layers,
+      moment: moment ? shift(moment, later) : undefined,
+      fresh: az === null,
+      route: { id: here.route.id, metres, panel: panel === 'route' },
+    });
+  };
   const first = useRef(true);
   useEffect(() => {
     // A link from a friend should not overwrite your own choices until you change something.
@@ -164,7 +227,7 @@ export function PanoScreen({ engine, view, onClose, onRetry }: Props) {
     return () => {
       gone = true;
     };
-  }, [showModel, usable, status.phase === 'ready', style, layers.treeHeights, layers.trees, engine, say]);
+  }, [showModel, usable, status.phase === 'ready', style, layers.treeHeights, layers.trees, moment, engine, say]);
   useEffect(() => {
     if (!showModel) return;
     return () => {
@@ -209,7 +272,8 @@ export function PanoScreen({ engine, view, onClose, onRetry }: Props) {
         return;
       }
       setBusy(true);
-      const c = pano.current!.snapshot(what, status.source?.kind === 'map' ? 'Terreng beregnet av høydekurver · Laget med Utsikt' : CREDIT);
+      const credit = status.source?.kind === 'map' ? 'Terreng beregnet av høydekurver · Laget med Utsikt' : CREDIT;
+      const c = pano.current!.snapshot(what, moment ? `${dateText(moment)} kl. ${clock(moment.minutes)} · ${credit}` : credit);
       const blob = await new Promise<Blob>((ok, no) =>
         c.toBlob((b) => (b ? ok(b) : no(new Error('Bildet kunne ikke lages.'))), 'image/jpeg', 0.92),
       );
@@ -266,12 +330,20 @@ export function PanoScreen({ engine, view, onClose, onRetry }: Props) {
       h: () => flip('height'),
       m: () => setShowModel((s) => !s),
       e: () => flip('share'),
+      s: () => flip('sun'),
+      ',': () => turnClock((m) => shift(m, -15)),
+      '.': () => turnClock((m) => shift(m, 15)),
+      ';': () => turnClock((m) => shiftDay(m, -1)),
+      ':': () => turnClock((m) => shiftDay(m, 1)),
+      r: () => (here ? flip('route') : say('Legg til en GPX-fil under «Mine kart» først.')),
+      f: () => here && walkTo(nextStop(here, 1)),
+      b: () => here && walkTo(nextStop(here, -1)),
       Escape: () => (panel ? setPanel(null) : showModel ? setShowModel(false) : onClose()),
     };
     TOGGLES.forEach(([key], i) => (actions[String(i + 1)] = () => toggle(key)));
     const run = actions[e.key.length === 1 ? e.key.toLowerCase() : e.key];
     // Arrow keys and letters belong to a slider or list that has focus.
-    const field = e.target instanceof HTMLSelectElement || (e.target instanceof HTMLInputElement && /^(Arrow|Page)/.test(e.key));
+    const field = e.target instanceof HTMLSelectElement || (e.target instanceof HTMLInputElement && (/^(Arrow|Page)/.test(e.key) || e.target.type === 'date'));
     if (!run || (field && e.key !== 'Escape')) return;
     e.preventDefault();
     run();
@@ -300,6 +372,7 @@ export function PanoScreen({ engine, view, onClose, onRetry }: Props) {
           {status.ground !== null && (
             <>
               <strong>{Math.round(status.ground)}</strong> moh.
+              {moment && <time>kl. {clock(moment.minutes)}</time>}
             </>
           )}
         </div>
@@ -387,6 +460,8 @@ export function PanoScreen({ engine, view, onClose, onRetry }: Props) {
           </div>
         </div>
       )}
+      {panel === 'sun' && <SunPanel at={view.at} moment={moment} horizon={horizon} onChange={setMoment} />}
+      {panel === 'route' && here && <RoutePanel here={here} onGo={walkTo} />}
       {panel === 'trees' && <TreePanel engine={engine} at={view.at} ready={status.phase === 'ready'} measured={!status.source} onClose={() => setPanel(null)} />}
       {panel === 'share' && (
         <div className="panel menu" role="group" aria-label="Del">
@@ -412,6 +487,16 @@ export function PanoScreen({ engine, view, onClose, onRetry }: Props) {
             <Icon name="layers" />
             Vis
           </button>
+          <button aria-expanded={panel === 'sun'} data-on={!!moment} onClick={() => flip('sun')}>
+            <Icon name="sun" />
+            Sol
+          </button>
+          {here && (
+            <button aria-expanded={panel === 'route'} onClick={() => flip('route')}>
+              <Icon name="route" />
+              Rute
+            </button>
+          )}
           <button aria-expanded={panel === 'trees'} onClick={() => flip('trees')}>
             <Icon name="tree" />
             Trær

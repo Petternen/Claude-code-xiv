@@ -2,7 +2,8 @@ import { useEffect, useRef, useState } from 'react';
 import { bearing, type LatLon } from '../geo/projection';
 import { TILE_LAYERS } from '../geo/tiles';
 import { download, plan, removeArea } from '../store/area';
-import { all, onStoreChange, put, remove, type Area, type MapPicture } from '../store/db';
+import { all, onStoreChange, put, remove, type Area, type MapPicture, type StoredRoute } from '../store/db';
+import { summary } from '../store/routes';
 import { Icon } from './icons';
 
 const size = (b: number) => `${b < 1e9 ? Math.max(1, Math.round(b / 1e6)) : (b / 1e9).toFixed(1).replace('.', ',')} ${b < 1e9 ? 'MB' : 'GB'}`;
@@ -15,6 +16,21 @@ export function extent(b: { west: number; south: number; east: number; north: nu
   return { centre, side: Math.max(across, down) / 1000 };
 }
 
+/** The largest area that can be downloaded in one go, in kilometres. */
+const LONGEST = 30;
+/** A square around a route, with some room at the ends. */
+function around(r: StoredRoute): { centre: LatLon; side: number } {
+  const b = { west: 180, south: 90, east: -180, north: -90 };
+  for (const p of r.points) {
+    b.west = Math.min(b.west, p.lon);
+    b.east = Math.max(b.east, p.lon);
+    b.south = Math.min(b.south, p.lat);
+    b.north = Math.max(b.north, p.lat);
+  }
+  const e = extent(b);
+  return { ...e, side: e.side + 1 };
+}
+
 interface Props {
   pictures: MapPicture[];
   /** What the map shows now. */
@@ -23,12 +39,15 @@ interface Props {
   onFile: (f: File) => void;
   onPlace: (m: MapPicture) => void;
   onTerrain: (m: MapPicture) => void;
+  routes: StoredRoute[];
+  onShowRoute: (r: StoredRoute) => void;
+  onWalk: (r: StoredRoute) => void;
   onGo: (at: LatLon, side: number) => void;
   onClose: () => void;
   say: (s: string) => void;
 }
 
-export function Library({ pictures, shown, layer, onFile, onPlace, onTerrain, onGo, onClose, say }: Props) {
+export function Library({ pictures, shown, layer, onFile, onPlace, onTerrain, routes, onShowRoute, onWalk, onGo, onClose, say }: Props) {
   const file = useRef<HTMLInputElement>(null);
   const [areas, setAreas] = useState<Area[]>([]);
   const [progress, setProgress] = useState<number | null>(null);
@@ -90,7 +109,7 @@ export function Library({ pictures, shown, layer, onFile, onPlace, onTerrain, on
       <input
         ref={file}
         type="file"
-        accept="image/*,application/pdf,.pdf"
+        accept="image/*,application/pdf,.pdf,.gpx,application/gpx+xml"
         hidden
         onChange={(e) => {
           const f = e.target.files?.[0];
@@ -99,9 +118,11 @@ export function Library({ pictures, shown, layer, onFile, onPlace, onTerrain, on
         }}
       />
       <button className="primary" autoFocus onClick={() => file.current?.click()}>
-        Legg til bilde eller PDF
+        Legg til kart eller GPX-tur
       </button>
-      {!pictures.length && <p className="fine">Ta bilde av et papirkart eller en infotavle, eller velg et skjermbilde, en skanning eller en PDF. Kartene lagres bare på denne enheten.</p>}
+      {!pictures.length && !routes.length && (
+        <p className="fine">Velg en GPX-fil med turen din, eller bilde av et papirkart, en infotavle, en skanning eller en PDF. Alt lagres bare på denne enheten.</p>
+      )}
       <ul>
         {pictures.map((m) => (
           <li key={m.id}>
@@ -157,6 +178,44 @@ export function Library({ pictures, shown, layer, onFile, onPlace, onTerrain, on
           </li>
         ))}
       </ul>
+      {!!routes.length && <h2>Turer</h2>}
+      {!!routes.length && (
+        <ul>
+          {routes.map((r) => (
+            <li key={r.id}>
+              <div className="line">
+                <input type="checkbox" checked={r.visible} aria-label={`Vis ${r.name}`} onChange={() => void put('routes', { ...r, visible: !r.visible }).catch((e: Error) => say(e.message))} />
+                <input
+                  className="name"
+                  defaultValue={r.name}
+                  aria-label="Navn på turen"
+                  onKeyDown={(e) => e.key === 'Enter' && e.currentTarget.blur()}
+                  onBlur={(e) => {
+                    const name = e.target.value.trim();
+                    if (name && name !== r.name) void put('routes', { ...r, name }).catch((e: Error) => say(e.message));
+                    else e.target.value = r.name;
+                  }}
+                />
+              </div>
+              <p className="fine">{summary(r)}</p>
+              <div className="line">
+                <button className="quiet" onClick={() => void (r.visible ? Promise.resolve() : put('routes', { ...r, visible: true })).then(() => onWalk(r), (e: Error) => say(e.message))}>
+                  Se turen
+                </button>
+                <button className="quiet" onClick={() => onShowRoute(r)}>
+                  Kart
+                </button>
+                <button className="quiet" disabled={progress !== null || around(r).side > LONGEST} onClick={() => void fetchArea(around(r), r.name)} title={around(r).side > LONGEST ? 'Turen er for lang til å lastes ned i ett' : 'Henter terreng og kart langs turen'}>
+                  Last ned
+                </button>
+                <button className="quiet" data-bad={sure === r.id} onClick={() => drop(r.id, () => remove('routes', r.id))}>
+                  {sure === r.id ? 'Slett for godt' : 'Slett'}
+                </button>
+              </div>
+            </li>
+          ))}
+        </ul>
+      )}
       <h2>Uten nett</h2>
       <p className="fine">Utsikter du har åpnet, er allerede lagret. Last ned et område for å åpne nye punkter der uten nett.</p>
       {progress === null ? (

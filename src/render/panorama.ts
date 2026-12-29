@@ -3,6 +3,7 @@
  * levels. Visibility, earth curvature and atmospheric refraction are exact per column, and the result
  * is an ordinary 360° image, so it displays smoothly even on modest phones.
  */
+import { lightAt, type Light, type RGB, type SunPosition } from '../geo/sun';
 import { canopyAt, CANOPY_UNIT, crownMap, HOUSE_MARK } from '../geo/canopy';
 import { classAt, Cover, type CoverImage } from '../geo/landcover';
 import { directionProjector, type LatLon } from '../geo/projection';
@@ -28,9 +29,11 @@ export interface Options {
   trees: boolean;
   /** Colours trees by height instead of by species. */
   treeHeights: boolean;
+  /** Where the sun stands, or null for a fixed, pleasant light. */
+  sun: SunPosition | null;
 }
 
-export const DEFAULTS: Options = { eyeHeight: 1.7, style: 'natural', trees: true, treeHeights: false };
+export const DEFAULTS: Options = { eyeHeight: 1.7, style: 'natural', trees: true, treeHeights: false, sun: null };
 
 /** Colour scale for tree heights: metres and RGB. */
 export const TREE_SCALE: [number, number, number, number][] = [
@@ -84,6 +87,15 @@ const smooth = (a: number, b: number, v: number) => {
   return t * t * (3 - 2 * t);
 };
 
+/** Value of a grid at a position, blended between the four nearest cells and held at the edges. */
+function sample(l: Level, m: Float32Array, x: number, y: number): number {
+  const fx = Math.min(l.size - 1.001, Math.max(0, (x - l.west) / l.res - 0.5));
+  const fy = Math.min(l.size - 1.001, Math.max(0, (l.north - y) / l.res - 0.5));
+  const i = (fy | 0) * l.size + (fx | 0);
+  const [ax, ay] = [fx % 1, fy % 1];
+  return (m[i] * (1 - ax) + m[i + 1] * ax) * (1 - ay) + (m[i + l.size] * (1 - ax) + m[i + l.size + 1] * ax) * ay;
+}
+
 function hash(x: number, y: number): number {
   let h = Math.imul(x | 0, 374761393) + Math.imul(y | 0, 668265263);
   h = Math.imul(h ^ (h >>> 13), 1274126177);
@@ -118,8 +130,10 @@ function detail(x: number, y: number, size: number): number {
   return (a * (1 - f) + b + c * f) / 2;
 }
 
-/** Afternoon sun, low enough for shadows to show the shape of the land. */
-export const SUN = { az: 225, el: 32 };
+/** The fixed light: afternoon sun, low enough for shadows to show the shape of the land. */
+export const SUN: SunPosition = { az: 225, el: 32 };
+/** Tree crowns depend only on the measurements, so they survive a change of light or height. */
+const crownMaps = new WeakMap<Uint8Array, Uint8Array>();
 const SPECIES_COLOUR: readonly (readonly number[])[] = [
   [78, 100, 54], // unknown
   [62, 78, 44], // spruce: dark green
@@ -147,10 +161,14 @@ const GAME = {
   ],
   haze: [168, 218, 246],
 } as const;
-export const GAME_HAZE = GAME.haze;
 
-/** Colour of distant air; must match the horizon colour in the display shader. */
-export const HAZE = [186, 207, 227] as const;
+/** Colours of the game-like sky. They take on the evening colours too, but keep some of their own. */
+export function gameSky(el: number): { haze: RGB; top: RGB } {
+  const light = lightAt(el);
+  const evening = 0.75 * (1 - clamp01((el - 2) / 18));
+  const mix = (a: readonly number[], b: RGB) => a.map((v, k) => v + (b[k] - v) * evening) as RGB;
+  return { haze: mix(GAME.haze, light.haze), top: mix([41, 117, 237], light.top) };
+}
 
 /**
  * The most rewarding direction to look first: far views and a varied skyline across a 40° window.
@@ -186,18 +204,22 @@ export class Panorama {
   private readonly highest: number;
   private readonly treeline: number;
   private probe?: ReturnType<Panorama['steps']>;
+  private quick?: ReturnType<Panorama['steps']>;
   private readonly out = new Float64Array(3);
-  private readonly crowns: (Uint8Array | null)[] = [];
   private readonly shadows: (Float32Array | null)[] = [];
   private readonly style: Style;
   private readonly trees: boolean;
   private readonly treeHeights: boolean;
+  private readonly light: Light;
+  private readonly air: RGB;
+  /** Strength of direct sunlight per colour, with the eye's adjustment to the light included. */
+  private readonly beam: RGB;
 
   constructor(
     private readonly data: SceneData,
     options: Partial<Options> = {},
   ) {
-    const { eyeHeight, style, trees, treeHeights } = { ...DEFAULTS, ...options };
+    const { eyeHeight, style, trees, treeHeights, sun } = { ...DEFAULTS, ...options };
     this.style = style;
     this.trees = trees && !!data.canopies?.some(Boolean);
     this.treeHeights = treeHeights;
@@ -209,10 +231,15 @@ export class Panorama {
     for (const l of data.levels) for (let i = 0; i < l.heights.length; i++) if (l.heights[i] > top) top = l.heights[i];
     this.highest = top + (this.trees ? 50 : 0);
     this.treeline = 1100 - (Math.max(0, data.origin.lat - 61.5) / 9) * 850;
-    const [sx, sy] = this.project(SUN.az, 1000);
+    const { az, el } = sun ?? SUN;
+    this.light = lightAt(el);
+    this.air = style === 'digital' ? gameSky(el).haze : this.light.haze;
+    const gain = Math.sqrt(Math.sin(SUN.el / DEG) / Math.max(0.2, Math.sin(el / DEG)));
+    this.beam = this.light.sun.map((v) => v * gain) as RGB;
+    const [sx, sy] = this.project(az, 1000);
     const len = Math.hypot(sx - this.x0, sy - this.y0);
-    const c = Math.cos(SUN.el / DEG);
-    this.sun = [((sx - this.x0) / len) * c, ((sy - this.y0) / len) * c, Math.sin(SUN.el / DEG)];
+    const c = Math.cos(el / DEG);
+    this.sun = [((sx - this.x0) / len) * c, ((sy - this.y0) / len) * c, Math.sin(el / DEG)];
   }
 
   /** Index of the finest level that covers a position with `margin` cells to spare, or -1. */
@@ -273,7 +300,8 @@ export class Panorama {
 
   /**
    * For every cell, the height below which it lies in shadow. Swept once across the level along the
-   * sun's direction, so each cell only looks at its neighbours nearer the sun.
+   * sun's direction, so each cell only looks at its neighbours nearer the sun. Shadows from outside
+   * the level come from the next, wider one.
    */
   private shadowMap(li: number): Float32Array {
     const l = this.data.levels[li];
@@ -286,15 +314,24 @@ export class Panorama {
     // Step one cell along the dominant axis towards the sun; grid rows run north to south.
     const major = alongX ? Math.sign(sx) : -Math.sign(sy);
     const minor = alongX ? -sy / Math.abs(sx) : sx / Math.abs(sy);
-    const drop = ((l.res * Math.hypot(1, minor)) * sz) / flat;
+    const drop = l.res * Math.hypot(1, minor) * Math.max(0.005, sz / flat);
+    const wider = this.data.levels[li + 1] ? (this.shadows[li + 1] ??= this.shadowMap(li + 1)) : null;
     const at = (a: number, b: number) => (alongX ? b * n + a : a * n + b);
+    const outside = (a: number, b: number) => {
+      const [i, j] = alongX ? [a, b] : [b, a];
+      return wider ? sample(this.data.levels[li + 1], wider, l.west + (i + 0.5) * l.res, l.north - (j + 0.5) * l.res) : -1e4;
+    };
+    for (let b = 0; b < n; b++) out[at(major > 0 ? n - 1 : 0, b)] = outside(major > 0 ? n - 1 : 0, b);
     for (let s = 1; s < n; s++) {
       const a = major > 0 ? n - 1 - s : s;
       const from = a + major;
       for (let b = 0; b < n; b++) {
         const q = b + minor;
         const q0 = Math.floor(q);
-        if (q0 < 0 || q0 >= n - 1) continue;
+        if (q0 < 0 || q0 >= n - 1) {
+          out[at(a, b)] = outside(a, b);
+          continue;
+        }
         const f = q - q0;
         const i = at(from, q0);
         const j = at(from, q0 + 1);
@@ -307,14 +344,11 @@ export class Panorama {
 
   /** 0 in full sun, 1 in shadow, with a soft edge. */
   private shadowAt(x: number, y: number, h: number, li: number): number {
+    // With the sun down there is no direct light to block.
+    if (!this.beam[0]) return 0;
     const m = (this.shadows[li] ??= this.shadowMap(li));
     const l = this.data.levels[li];
-    const fx = Math.min(l.size - 1.001, Math.max(0, (x - l.west) / l.res - 0.5));
-    const fy = Math.min(l.size - 1.001, Math.max(0, (l.north - y) / l.res - 0.5));
-    const i = (fy | 0) * l.size + (fx | 0);
-    const [ax, ay] = [fx % 1, fy % 1];
-    const s = (m[i] * (1 - ax) + m[i + 1] * ax) * (1 - ay) + (m[i + l.size] * (1 - ax) + m[i + l.size + 1] * ax) * ay;
-    return smooth(0, 0.6 + l.res * 0.25, s - h);
+    return smooth(0, 0.6 + l.res * 0.25, sample(l, m, x, y) - h);
   }
 
   private classAt(images: (CoverImage | null)[] | undefined, x: number, y: number, li: number): number {
@@ -325,7 +359,8 @@ export class Panorama {
     const l = this.data.levels[li];
     const c = this.data.canopies?.[li];
     if (!c) return 0;
-    const m = (this.crowns[li] ??= crownMap(l, c, (a, b) => this.classAt(this.data.species, a, b, li)));
+    let m = crownMaps.get(c);
+    if (!m) crownMaps.set(c, (m = crownMap(l, c, (a, b) => this.classAt(this.data.species, a, b, li))));
     const ix = Math.floor((x - l.west) / l.res);
     const iy = Math.floor((l.north - y) / l.res);
     return ix < 0 || iy < 0 || ix >= l.size || iy >= l.size ? 0 : m[iy * l.size + ix];
@@ -356,7 +391,8 @@ export class Panorama {
   /** Writes the colour of the ground at a position to `this.out`. `sinDown` is the sine of the pitch. */
   private shade(x: number, y: number, h: number, li: number, d: number, sinDown: number, tree: number): void {
     if (this.style === 'digital') return this.shadeDigital(x, y, h, li, d, tree);
-    const out = this.out;
+    const { out, beam } = this;
+    const amb = this.light.sky;
     const l = this.data.levels[li];
     const e = Math.max(l.res, d * 0.0008);
     let gx = (this.height(x + e, y, li) - this.height(x - e, y, li)) / (2 * e);
@@ -379,6 +415,7 @@ export class Panorama {
       out[0] = 34 + (150 - 34) * f + ripple;
       out[1] = 66 + (180 - 66) * f + ripple;
       out[2] = 88 + (208 - 88) * f + ripple;
+      for (let k = 0; k < 3; k++) out[k] *= amb[k];
     } else {
       const fine = Math.max(0.03, d * 0.004);
       const n1 = detail(x, y, fine);
@@ -432,20 +469,20 @@ export class Panorama {
       const [sx, sy, sz] = this.sun;
       const direct = Math.max(0, (-gx * sx - gy * sy + sz) * inv) * (1 - 0.92 * shadow);
       const sky = 0.36 + 0.14 * inv;
-      const flat = 0.62 + 0.45 * direct;
-      out[0] *= isMap ? flat : sky * 0.92 + direct * 1.05;
-      out[1] *= isMap ? flat : sky + direct;
-      out[2] *= isMap ? flat : sky * 1.14 + direct * 0.9;
+      const map = 0.45 * direct;
+      out[0] *= isMap ? 0.62 * amb[0] + map * beam[0] : sky * 0.92 * amb[0] + direct * 1.05 * beam[0];
+      out[1] *= isMap ? 0.62 * amb[1] + map * beam[1] : sky * amb[1] + direct * beam[1];
+      out[2] *= isMap ? 0.62 * amb[2] + map * beam[2] : sky * 1.14 * amb[2] + direct * 0.9 * beam[2];
     }
-    this.haze(d, isMap ? 160000 : 75000, HAZE);
+    this.haze(d, isMap ? 160000 : 75000);
   }
 
-  private haze(d: number, reach: number, colour: readonly number[]): void {
-    const { out } = this;
-    const air = 1 - Math.exp(-d / reach);
+  private haze(d: number, reach: number): void {
+    const { out, air: colour } = this;
+    const thick = 1 - Math.exp(-d / reach);
     for (let k = 0; k < 3; k++) {
       const v = out[k] > 255 ? 255 : out[k];
-      out[k] = v + (colour[k] - v) * air;
+      out[k] = v + (colour[k] - v) * thick;
     }
   }
 
@@ -479,10 +516,10 @@ export class Panorama {
     const [sx, sy, sz] = this.sun;
     const direct = Math.max(0, (-0.5 * gx * sx - 0.5 * gy * sy + sz) * inv) * (1 - 0.8 * shadow);
     const v = house ? 1 : 0.8 + 0.4 * each;
-    const light = 0.42 + 0.95 * direct;
-    out[0] *= v * light;
-    out[1] *= v * light;
-    out[2] *= v * light * 1.04;
+    const { beam } = this;
+    const amb = this.light.sky;
+    for (let k = 0; k < 3; k++) out[k] *= v * (0.42 * amb[k] + 0.95 * direct * beam[k]);
+    out[2] *= 1.04;
   }
 
   /** Game look: flat facets, few and strong colours, light in steps. The geometry stays exact. */
@@ -525,9 +562,9 @@ export class Panorama {
     let direct = water ? 0.75 : tree > 0.6 ? 0.45 + 0.5 * Math.min(1, tree / 12) : Math.max(0, (-gx * sx - gy * sy + sz) * inv);
     direct = Math.round(direct * 4) / 4;
     direct *= 1 - 0.75 * smooth(0.25, 0.75, this.shadowAt(x, y, h + tree, li));
-    const light = 0.5 + direct * 0.68 + (each - 0.5) * (water || c === GAME.snow ? 0.03 : 0.13);
-    for (let k = 0; k < 3; k++) out[k] *= light;
-    this.haze(d, 90000, GAME.haze);
+    const vary = (each - 0.5) * (water || c === GAME.snow ? 0.03 : 0.13);
+    for (let k = 0; k < 3; k++) out[k] *= (0.5 + vary) * this.light.sky[k] + direct * 0.68 * this.beam[k];
+    this.haze(d, 90000);
   }
 
   /** Distances sampled along every ray, with the position on the coarser grid of projected knots. */
@@ -555,6 +592,7 @@ export class Panorama {
     s: ReturnType<Panorama['steps']>,
     visit: (t: number, d: number, x: number, y: number, h: number, li: number, adjacent: boolean, tree: number) => void,
     trees = this.trees,
+    limit = Infinity,
   ): void {
     const kx = s.knots.map((k) => this.project(az, k));
     let best = -Infinity;
@@ -563,6 +601,7 @@ export class Panorama {
     const rise = this.highest - this.eye;
     for (let i = 0; i < s.d.length; i++) {
       const d = s.d[i];
+      if (d > limit) break;
       if (rise / d - d * DROP < best && -rise < d * d * DROP) break;
       const a = kx[s.seg[i]];
       const b = kx[s.seg[i] + 1];
@@ -602,6 +641,15 @@ export class Panorama {
       if (Math.abs(d - dist) < tolerance) pitch = Math.atan(t) * DEG;
     });
     return pitch;
+  }
+
+  /** Apparent height of a point at height `h`, and whether anything nearer hides it. */
+  sees(az: number, dist: number, h: number): { el: number; seen: boolean } {
+    let nearer = -Infinity;
+    // The ground right beside the point must not count as being in front of it.
+    this.march(az, (this.quick ??= this.steps(0.004)), (t) => (nearer = t), this.trees, dist - Math.max(1.5, dist * 0.01));
+    const t = (h - this.eye) / dist - dist * DROP;
+    return { el: Math.atan(t) * DEG, seen: t >= nearer - 0.0004 };
   }
 
   /**

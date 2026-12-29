@@ -19,6 +19,7 @@ import {
 } from '../geo/terrain';
 import { bestDirection, DEFAULTS, layoutFor, type Layout, type MapImage, type Options, type SceneData, type Style } from './panorama';
 import type { Label, LocalTrees, PlaceRow } from './labels';
+import type { Line, TrailPoint } from './trail';
 import type { Request } from './worker';
 
 let places: Promise<PlaceRow[]> | null = null;
@@ -131,6 +132,8 @@ export interface Status {
   /** Rendering progress 0–1 for the current picture. */
   progress: number;
   ground: number | null;
+  /** Apparent skyline in degrees, evenly spaced from north. */
+  horizon?: Float32Array;
   /** Set when a usable picture is shown but something is missing. */
   warning?: string;
   /** Without a connection: a paper map that terrain can be made from, waiting for a yes. */
@@ -157,10 +160,15 @@ export class Engine {
   private treesLoaded = false;
   private treeData: Promise<TreeData> | null = null;
   private failed: Error | null = null;
+  private lines: Line[] = [];
+  /** What the names and routes on screen were worked out for; the light does not matter to them. */
+  private named = '';
+  private traced = '';
   private readonly unwatch = onStoreChange(() => (this.mapsLoaded = false));
   private status: Status = { phase: 'loading', progress: 0, ground: null };
   onStatus: (s: Status) => void = () => {};
   onLabels: (l: Label[]) => void = () => {};
+  onTrails: (t: TrailPoint[][]) => void = () => {};
   onError: (e: Error) => void = () => {};
 
   constructor(
@@ -179,6 +187,7 @@ export class Engine {
   attach(sink: Sink, options: Options): void {
     this.sink = sink;
     this.options = options;
+    this.named = this.traced = '';
     this.onStatus(this.status);
     if (this.failed) this.onError(this.failed);
     if (this.scene) void this.redraw();
@@ -193,16 +202,43 @@ export class Engine {
 
   change(options: Options): void {
     if (JSON.stringify(options) === JSON.stringify(this.options)) return;
+    const light = JSON.stringify({ ...options, sun: null }) === JSON.stringify({ ...this.options, sun: null });
     this.options = options;
-    if (this.scene) void this.redraw();
+    if (this.scene) void this.redraw(light);
+  }
+
+  /** Walking routes to show in the picture. */
+  setRoutes(lines: Line[]): void {
+    this.lines = lines;
+    this.traced = '';
+    if (this.sink && this.scene && this.detailed) void this.trace();
+  }
+
+  private shape(): string {
+    const { eyeHeight, trees, style } = this.options;
+    return [eyeHeight, trees && this.treesLoaded, style === 'digital'].join();
+  }
+
+  private async trace(): Promise<void> {
+    const shape = this.shape();
+    if (this.traced === shape) return;
+    this.traced = shape;
+    const { lines } = this;
+    try {
+      const trails = await Promise.all(lines.map((line) => this.pool.run<TrailPoint[]>({ type: 'trail', options: this.options, line }, true)));
+      if (this.traced === shape && lines === this.lines) this.onTrails(trails);
+    } catch (e) {
+      if (this.traced === shape) this.traced = '';
+      if (!this.abort.signal.aborted && (e as Error).name !== 'AbortError') this.set({ warning: 'Ruten kunne ikke vises i bildet.' });
+    }
   }
 
   /** Fetches whatever the current options need, then draws. */
-  private async redraw(): Promise<void> {
+  private async redraw(quick = false): Promise<void> {
     const { options } = this;
     if (options.style === 'map') await this.loadMaps();
     if (options.trees && this.detailed && !this.treesLoaded) await this.loadTrees();
-    if (options === this.options) await this.draw();
+    if (options === this.options) await this.draw(quick);
   }
 
   private bbox = (s: LevelSpec) => boundsAround(this.xy[0], this.xy[1], s.half);
@@ -299,6 +335,7 @@ export class Engine {
     this.scene = scene;
     this.mapsLoaded = false;
     this.treesLoaded = false;
+    this.named = this.traced = '';
     this.pool.setScene(scene);
   }
 
@@ -357,12 +394,16 @@ export class Engine {
   }
 
   private async findPlaces(id: number): Promise<void> {
+    const shape = this.shape();
+    if (this.named === shape) return;
     try {
       const { lat, lon } = this.origin;
       const near = (await allPlaces()).filter((p) => Math.abs(p[3] - lat) < 1.7 && Math.abs(p[4] - lon) < 3.6);
       if (id !== this.job) return;
       const labels = await this.pool.run<Label[]>({ type: 'labels', options: this.options, places: near }, true);
-      if (id === this.job) this.onLabels(labels);
+      if (id !== this.job) return;
+      this.named = shape;
+      this.onLabels(labels);
     } catch (e) {
       if (id === this.job && !this.abort.signal.aborted && (e as Error).name !== 'AbortError')
         this.set({ warning: 'Stedsnavnene kunne ikke hentes.' });
@@ -400,7 +441,8 @@ export class Engine {
     this.pool.setScene(this.scene);
   }
 
-  private async draw(): Promise<void> {
+  /** `quick` shows a coarse picture first, so moving the sun answers at once. */
+  private async draw(quick = false): Promise<void> {
     if (!this.sink || !this.scene) return;
     const id = ++this.job;
     const { options, sink, detailed } = this;
@@ -409,33 +451,46 @@ export class Engine {
     try {
       const h = await this.pool.run<{ pitch: Float32Array; dist: Float32Array; ground: number }>({ type: 'horizon', options, count: 720 });
       if (id !== this.job) return;
-      this.set({ ground: h.ground });
+      this.set({ ground: h.ground, horizon: h.pitch });
       sink.suggest(bestDirection(h.pitch, h.dist));
       const top = Math.min(89, Math.max(5, Math.max(...h.pitch) + 4));
       const small = memory < 4 || this.maxTexture < 8192;
       const width = detailed ? (small ? 4096 : 8192) : 2048;
-      const layout = layoutFor(width, top);
-      sink.begin(layout, !detailed, options.style);
-      if (detailed) void this.findPlaces(id);
-      const slice = 128;
-      let left = width / slice;
-      // Start in the north and spread both ways, matching the default viewing direction.
-      const order = Array.from({ length: left }, (_, i) => (i % 2 ? left - (i + 1) / 2 : i / 2));
-      await Promise.all(
-        order.map(async (i) => {
-          const job = { type: 'columns' as const, options, layout, from: i * slice, to: (i + 1) * slice };
-          const rgba = await this.pool.run<Uint8ClampedArray<ArrayBuffer>>(job);
-          if (id !== this.job) return;
-          sink.columns(layout, job.from, job.to, rgba);
-          this.set({ progress: 1 - --left / order.length });
-        }),
-      );
-      if (id !== this.job) return;
-      sink.done();
+      if (detailed) {
+        void this.findPlaces(id);
+        void this.trace();
+      }
+      if (quick && detailed && !(await this.paint(id, 2048, top, false))) return;
+      if (!(await this.paint(id, width, top, true))) return;
       if (detailed) this.set({ phase: 'ready', progress: 1 });
     } catch (e) {
       if (id === this.job && !this.abort.signal.aborted) this.onError(e instanceof Error ? e : new Error(String(e)));
     }
+  }
+
+  /** Draws one picture strip by strip; false when a newer one has taken over. */
+  private async paint(id: number, width: number, top: number, report: boolean): Promise<boolean> {
+    const { options, sink, detailed } = this;
+    if (!sink) return false;
+    const layout = layoutFor(width, top);
+    sink.begin(layout, !detailed, options.style);
+    const slice = 128;
+    let left = width / slice;
+    // Start in the north and spread both ways, matching the default viewing direction.
+    const order = Array.from({ length: left }, (_, i) => (i % 2 ? left - (i + 1) / 2 : i / 2));
+    await Promise.all(
+      order.map(async (i) => {
+        const job = { type: 'columns' as const, options, layout, from: i * slice, to: (i + 1) * slice };
+        const rgba = await this.pool.run<Uint8ClampedArray<ArrayBuffer>>(job);
+        if (id !== this.job) return;
+        sink.columns(layout, job.from, job.to, rgba);
+        left--;
+        if (report) this.set({ progress: 1 - left / order.length });
+      }),
+    );
+    if (id !== this.job) return false;
+    sink.done();
+    return true;
   }
 
   /** Terrain and texture for the rotating model (10 km across). */

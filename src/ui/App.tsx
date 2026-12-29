@@ -4,6 +4,8 @@ import { Engine } from '../render/engine';
 import { DEFAULT_LOOK, savedView, fromHash, toHash, type View } from './link';
 import { MapScreen } from './MapScreen';
 import { PanoScreen } from './PanoScreen';
+import { locateOn, stand, useRoutes } from './routes';
+import type { StoredRoute } from '../store/db';
 
 const maxTexture = (() => {
   const gl = document.createElement('canvas').getContext('webgl2');
@@ -36,6 +38,31 @@ export function App() {
     [prepare],
   );
 
+  /** Moves to another viewpoint without filling up the browser's history. */
+  const move = useCallback(
+    (v: View) => {
+      prepare(v.at);
+      history.replaceState(null, '', toHash(v));
+      setView(v);
+    },
+    [prepare],
+  );
+
+  /** Opens the view from the start of a route, with the route panel ready. */
+  const walk = useCallback(
+    (route: StoredRoute) => {
+      const known = { id: route.id, metres: 0 };
+      const { at, az } = stand(locateOn([route], route.points[0], known)!, 0);
+      const saved = savedView();
+      const v: View = { at, eyeHeight: 1.7, look: { ...DEFAULT_LOOK, az: az ?? 0 }, ...saved, layers: { ...saved.layers, route: true }, route: { ...known, panel: true } };
+      prepare(at);
+      history.pushState(null, '', toHash(v));
+      setView(v);
+    },
+    [prepare],
+  );
+  const routes = useRoutes();
+
   useEffect(() => {
     const sync = () => {
       const v = fromHash(location.hash);
@@ -64,9 +91,9 @@ export function App() {
 
   return (
     <>
-      <MapScreen hidden={!!view} focus={view?.at ?? null} onPoint={prepare} onOpen={open} />
+      <MapScreen hidden={!!view} focus={view?.at ?? null} onPoint={prepare} onOpen={open} routes={routes} onWalk={walk} />
       {view && engine.current && (
-        <PanoScreen key={`${view.at.lat},${view.at.lon}`} engine={engine.current} view={view} onClose={() => history.back()} onRetry={restart} />
+        <PanoScreen key={`${view.at.lat},${view.at.lon}`} engine={engine.current} view={view} routes={routes} onMove={move} onClose={() => history.back()} onRetry={restart} />
       )}
     </>
   );
