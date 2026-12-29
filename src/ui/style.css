@@ -71,6 +71,7 @@ kbd { font: 500 12px/1 system-ui, sans-serif; padding: 4px 6px; border-radius: 4
 .compass canvas { width: 100%; height: 36px; display: block; }
 .compass i { position: absolute; left: 50%; bottom: 0; margin-left: -5px; border: 5px solid transparent; border-bottom: 7px solid var(--pin); }
 .altitude { grid-column: 3; text-align: right; font-size: 14px; line-height: 1.2; font-variant-numeric: tabular-nums; }
+.altitude time { display: block; font-size: 12px; line-height: 16px; }
 .altitude strong { display: block; font-size: 20px; }
 
 .pano-screen footer { position: absolute; left: 0; right: 0; bottom: 0; padding: 0 8px var(--foot); display: grid; justify-items: center; gap: 8px; pointer-events: none; }
@@ -251,3 +252,28 @@ kbd { font: 500 12px/1 system-ui, sans-serif; padding: 4px 6px; border-radius: 4
   .quiet:hover:not(:disabled):not([data-bad='true']) { background: #e0ddca; }
   .editor header button:hover, .library header button:hover, .go:hover { background: var(--raised); }
 }
+
+/* Sun and route */
+.library ul:empty { display: none; }
+.pano-screen nav button[data-on='true']:not([aria-expanded='true']) { color: #ffd65a; }
+.sun p, .route p { margin: 8px 0 0; font-variant-numeric: tabular-nums; }
+.route h2 { font-size: 16px; margin: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.when { display: flex; align-items: center; gap: 4px; }
+.when .quiet { width: 44px; min-height: 44px; padding: 0; font-size: 20px; }
+.when input { font: inherit; color: inherit; height: 44px; min-width: 0; padding: 0 8px; border-radius: 8px; border: 1px solid var(--edge); background: #fff; }
+.when output { flex: 1; text-align: right; font-size: 20px; font-weight: 600; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.daylight { position: relative; height: 8px; margin: 0 12px 4px; border-radius: 4px; overflow: hidden; background: var(--ink); }
+.daylight i { position: absolute; top: 0; bottom: 0; }
+.presets { display: flex; gap: 4px; margin-top: 12px; }
+.presets button { flex: 1 1 auto; padding: 8px 4px; font-size: 14px; }
+.presets button:disabled { opacity: 0.45; }
+.presets button[aria-pressed='true'], .presets button[aria-pressed='true']:hover:not(:disabled):not([data-bad='true']) { background: var(--ink); color: #fff; }
+.profile { position: relative; height: 88px; margin: 12px 12px 0; }
+.profile svg { display: block; width: 100%; height: 100%; }
+.profile .area { fill: var(--raised); }
+.profile .line { fill: none; stroke: #0a6cff; stroke-width: 2; vector-effect: non-scaling-stroke; }
+.profile .at { stroke: var(--action); stroke-width: 2; vector-effect: non-scaling-stroke; }
+.profile button { position: absolute; width: 28px; height: 28px; margin: -14px; padding: 0; border-radius: 50%; display: grid; place-items: center; }
+.profile button::before { content: ''; width: 10px; height: 10px; border-radius: 50%; background: #fff; border: 2px solid #0a6cff; }
+.profile button[data-on='true']::before { background: var(--action); border-color: var(--action); }
+@media (max-width: 380px) { .pano-screen nav button { font-size: 11px; } }

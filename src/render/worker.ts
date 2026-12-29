@@ -1,4 +1,5 @@
 import { measureTrees, visiblePlaces, type PlaceRow } from './labels';
+import { trail, type Line } from './trail';
 import { Panorama, type Layout, type Options, type SceneData } from './panorama';
 
 export type Request =
@@ -7,6 +8,7 @@ export type Request =
   | { type: 'columns'; id: number; options: Options; layout: Layout; from: number; to: number }
   | { type: 'overhead'; id: number; options: Options; level: number; size: number }
   | { type: 'labels'; id: number; options: Options; places: PlaceRow[] }
+  | { type: 'trail'; id: number; options: Options; line: Line }
   | { type: 'trees'; id: number };
 
 let data: SceneData | null = null;
@@ -36,6 +38,7 @@ self.onmessage = ({ data: m }: MessageEvent<Request>) => {
       const p = panorama(m.options);
       result = { ...p.horizon(m.count), ground: p.ground };
     } else if (m.type === 'labels') result = visiblePlaces(panorama(m.options), scene(), m.places);
+    else if (m.type === 'trail') result = trail(panorama(m.options), scene(), m.line);
     else if (m.type === 'trees') result = measureTrees(scene());
     else {
       const p = panorama(m.options);

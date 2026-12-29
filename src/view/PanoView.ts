@@ -1,14 +1,13 @@
 /** Shows the rendered panorama full screen: sky, dragging, zooming, motion control and image export. */
 import type { Label } from '../render/labels';
-import { GAME_HAZE, HAZE, SUN, type Layout, type Style } from '../render/panorama';
+import { lightAt, type SunPosition } from '../geo/sun';
+import { gameSky, SUN, type Layout, type Style } from '../render/panorama';
+import type { TrailPoint } from '../render/trail';
 import type { Sink } from '../render/engine';
 import { orientationBasis, type Basis } from './orientation';
-import { drawGroundRose, drawOverlay, LAYERS, type Frame, type Layers } from './overlay';
+import { drawGroundRose, drawOverlay, LAYERS, type Frame, type Layers, type SunPath } from './overlay';
 
 const RAD = Math.PI / 180;
-
-const glsl = (c: readonly number[]) => `vec3(${c.map((v) => (v / 255).toFixed(4)).join(',')})`;
-const sunVector = [Math.sin(SUN.az * RAD) * Math.cos(SUN.el * RAD), Math.cos(SUN.az * RAD) * Math.cos(SUN.el * RAD), Math.sin(SUN.el * RAD)];
 
 const VERT = `#version 300 es
 out vec2 uv;
@@ -28,9 +27,8 @@ uniform vec2 halfSize;
 uniform vec3 right, up, forward;
 uniform vec4 layout_; // width, coarse rows, rows, top pitch
 const float PI = 3.14159265358979;
-const vec3 HAZE = ${glsl(HAZE)};
-const vec3 GAME_HAZE = ${glsl(GAME_HAZE)};
-const vec3 SUN = vec3(${sunVector.map((v) => v.toFixed(5)).join(',')});
+uniform vec3 SUN, haze, middle, top, gameHaze, gameTop, glow;
+uniform float day;
 uniform bool digital;
 float hash(vec2 p) {
   p = fract(p * vec2(0.1031, 0.1030));
@@ -48,22 +46,32 @@ float clouds(vec2 p) {
   return v;
 }
 vec3 naturalSky(vec3 dir, float s) {
-  vec3 sky = mix(HAZE, vec3(0.45, 0.62, 0.82), smoothstep(0.0, 0.28, s));
-  sky = mix(sky, vec3(0.20, 0.38, 0.66), smoothstep(0.2, 1.0, s));
+  vec3 sky = mix(haze, middle, smoothstep(0.0, 0.28, s));
+  sky = mix(sky, top, smoothstep(0.2, 1.0, s));
   float c = max(0.0, dot(dir, SUN));
+  if (day < 0.3 && dir.z > 0.0) {
+    vec2 g = vec2(atan(dir.x, dir.y) * 90.0, asin(dir.z) * 90.0);
+    g.x *= max(0.1, cos(asin(dir.z)));
+    vec2 cell = floor(g), at = 0.3 + 0.4 * vec2(hash(cell + 7.0), hash(cell + 31.0));
+    float bright = hash(cell + 3.0);
+    sky += smoothstep(0.93, 1.0, bright) * smoothstep(0.12, 0.0, length(fract(g) - at)) * smoothstep(0.3, 0.12, day) * smoothstep(0.0, 0.15, dir.z);
+  }
   if (dir.z > 0.01) {
     // A flat layer of cloud far overhead, thinning out towards the horizon where the air is thick.
     vec2 p = dir.xy / (dir.z + 0.08) * 0.9;
     float cover = clouds(p + 3.7);
     float a = smoothstep(0.48, 0.78, cover) * smoothstep(0.02, 0.22, dir.z);
     float lit = clamp(0.75 + 1.6 * (cover - clouds(p + 3.7 + SUN.xy * 0.18)), 0.0, 1.0);
-    sky = mix(sky, mix(vec3(0.68, 0.72, 0.78), vec3(1.0, 0.99, 0.96), lit), a * 0.82);
+    sky = mix(sky, mix(vec3(0.68, 0.72, 0.78), vec3(1.0, 0.99, 0.96) * glow, lit) * day, a * 0.82);
   }
-  return sky + vec3(1.0, 0.92, 0.78) * (0.15 * pow(c, 10.0) + 0.35 * pow(c, 220.0) + smoothstep(0.99990, 0.99996, c));
+  // After sunset the glow stays low over the place where the sun went down.
+  float low = smoothstep(0.35, 0.0, SUN.z) * smoothstep(-0.14, 0.0, SUN.z);
+  sky += vec3(0.42, 0.17, 0.02) * low * pow(max(0.0, dot(normalize(dir.xy + 1e-5), normalize(SUN.xy))), 3.0) * exp(-9.0 * max(0.0, dir.z));
+  return sky + vec3(1.0, 0.92, 0.78) * glow * (0.15 * pow(c, 10.0) + 0.35 * pow(c, 220.0) + smoothstep(0.99990, 0.99996, c));
 }
 vec3 digitalSky(vec3 dir, float s) {
   float band = floor(sqrt(s) * 7.0) / 7.0;
-  vec3 sky = mix(GAME_HAZE, vec3(0.16, 0.46, 0.93), band);
+  vec3 sky = mix(gameHaze, gameTop, band);
   if (dir.z > 0.0) {
     // Hard-edged clouds made of a few rounded blobs.
     float az = atan(dir.x, dir.y) / (2.0 * PI) * 14.0 + 14.0, el = degrees(asin(dir.z));
@@ -72,12 +80,12 @@ vec3 digitalSky(vec3 dir, float s) {
     vec2 q = vec2((fract(az) - 0.5) * 25.7 * cos(radians(el)), el - base);
     if (hash(vec2(cell, 9.0)) > 0.35 && q.y > -1.2) {
       float r = min(min(length(q) - 3.2, length(q - vec2(3.4, -0.6)) - 2.2), length(q + vec2(3.6, 0.4)) - 2.5);
-      if (r < 0.0) sky = q.y < 0.3 ? vec3(0.86, 0.93, 1.0) : vec3(1.0);
+      if (r < 0.0) sky = (q.y < 0.3 ? vec3(0.86, 0.93, 1.0) : vec3(1.0)) * mix(vec3(day), glow, 0.4 * step(0.6, day));
     }
   }
   float c = dot(dir, SUN);
-  if (c > 0.9925) sky = mix(sky, vec3(1.0, 0.93, 0.55), 0.55);
-  if (c > 0.9965) sky = vec3(1.0, 0.95, 0.62);
+  if (glow.x > 0.0 && c > 0.9925) sky = mix(sky, vec3(1.0, 0.93, 0.55), 0.55);
+  if (glow.x > 0.0 && c > 0.9965) sky = vec3(1.0, 0.95, 0.62);
   return sky;
 }
 void main() {
@@ -122,6 +130,10 @@ export class PanoView implements Sink {
   onLook: (l: Look) => void = () => {};
   labels: Label[] = [];
   layers: Layers = LAYERS;
+  /** Null means the fixed light. */
+  sun: SunPosition | null = null;
+  sunPath: SunPath | null = null;
+  trails: TrailPoint[][] = [];
   onMotionLost: () => void = () => {};
   readonly maxTexture: number;
 
@@ -250,6 +262,18 @@ export class PanoView implements Sink {
     const b = this.basis();
     gl.uniform1i(this.at('equirect'), equirect ? 1 : 0);
     gl.uniform1i(this.at('digital'), this.shown?.style === 'digital' ? 1 : 0);
+    const { az, el } = this.sun ?? SUN;
+    const light = lightAt(el);
+    const game = gameSky(el);
+    const rgb = (name: string, c: readonly number[], k = 1 / 255) => gl.uniform3f(this.at(name), c[0] * k, c[1] * k, c[2] * k);
+    rgb('SUN', [Math.sin(az * RAD) * Math.cos(el * RAD), Math.cos(az * RAD) * Math.cos(el * RAD), Math.sin(el * RAD)], 1);
+    rgb('haze', light.haze);
+    rgb('middle', light.middle);
+    rgb('top', light.top);
+    rgb('gameHaze', game.haze);
+    rgb('gameTop', game.top);
+    rgb('glow', light.sun, 1);
+    gl.uniform1f(this.at('day'), light.day);
     gl.uniform1i(this.at('ready'), this.shown ? 1 : 0);
     gl.uniform2fv(this.at('halfSize'), this.halfSize());
     gl.uniform3fv(this.at('right'), b.right);
@@ -293,7 +317,7 @@ export class PanoView implements Sink {
     g.clearRect(0, 0, overlay.width, overlay.height);
     if (!this.shown) return;
     const s = canvas.width / Math.max(1, canvas.clientWidth);
-    drawOverlay(g, this.frameFor(canvas.width, canvas.height, s, 66 * s, 104 * s), this.labels, this.layers);
+    drawOverlay(g, this.frameFor(canvas.width, canvas.height, s, 66 * s, 104 * s), this.labels, this.layers, this);
   }
 
   paint = (): void => {
@@ -469,12 +493,12 @@ export class PanoView implements Sink {
     canvas.height = h;
     this.draw(false);
     const [W, H] = [out.width, out.height];
-    if (kind === 'view') drawOverlay(g, this.frameFor(W, H, screenScale, 8 * screenScale, 40 * screenScale), this.labels, this.layers);
+    if (kind === 'view') drawOverlay(g, this.frameFor(W, H, screenScale, 8 * screenScale, 40 * screenScale), this.labels, this.layers, this);
     else {
       const project = (az: number, el: number): [number, number] => [(((az / 360 + 0.5) % 1) + 1) % 1 * W, (0.5 - el / 180) * H];
       // Pixels per degree are fixed here, so names get the size they would have at a normal zoom.
       const frame = { width: W, height: H, scale: W / 4600, top: H * 0.2, bottom: H * 0.3, heading: null, project };
-      drawOverlay(g, frame, this.labels, this.layers);
+      drawOverlay(g, frame, this.labels, this.layers, this);
       if (this.layers.north) drawGroundRose(g, W, H);
     }
     const size = Math.max(14, Math.round(out.height / (kind === 'view' ? 55 : 110)));

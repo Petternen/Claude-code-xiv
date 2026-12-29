@@ -8,6 +8,11 @@ Se [PLAN.md](PLAN.md) for videre faser.
 - **Mobil:** Hold fingeren på kartet. Dra for å se rundt, eller trykk «Beveg» og flytt mobilen.
 - **Vis:** Velg grafikk (naturtro, digital eller kart), og slå navn, nord, trær og trehøyde av og på. Valgene huskes,
   følger med lenken og kommer med på bilder du deler.
+- **Sol:** Velg dato og klokkeslett og se lys, skygger og solas bane. Appen viser når det er sol akkurat der du står, etter at
+  fjell og trær er regnet med. Tidspunktet følger med lenken og står på bilder du deler. «Fast lys» slår det av.
+- **Rute:** Legg til en GPX-fil under «Mine kart», eller slipp den på kartet. Ruten tegnes i terrenget, stiplet der den er skjult.
+  Gå fra stopp til stopp, eller dra i høydeprofilen. Er sola på, følger klokka gangtiden. Ruten blir på enheten og er
+  ikke med i lenker, men den er synlig i bilder du deler når «Rute» er på.
 - **Trær:** Målte trehøyder rundt punktet, og kartotek for alle kommuner.
 - **Mine kart:** Legg til bilde av et papirkart eller en infotavle, et skjermbilde, en skanning eller en PDF. Legg samme
   sted under kryssene i bildet og på Norgeskart, og sett 4–5 punkter. Kartet kan ligge oppå Norgeskart, brukes med GPS,
@@ -29,6 +34,11 @@ Se [PLAN.md](PLAN.md) for videre faser.
 | `V` | | Åpne «Vis» |
 | `1`–`4` | | Fjelltopper, vann og breer, byer og tettsteder, turisthytter |
 | `5`, `6`, `7` | | Nord, trær, farge etter trehøyde |
+| `8`, `9` | | Solbane, rute |
+| `S` | | Sol og skygge |
+| `,` `.` | | 15 minutter tilbake eller fram (med `Shift`: én dag) |
+| `R` | | Rute og høydeprofil |
+| `F`, `B` | | Neste og forrige stopp på ruten |
 | `T` | | Trekartotek |
 | `H` | | Åpne høydevalget |
 | `M` | | Terrengmodell |
@@ -62,6 +72,14 @@ Velg **Settings → Pages → Source: GitHub Actions** én gang. Deretter publis
 
 `public/places.json` og `public/trees.json` er laget på forhånd med skriptene i `scripts/`. Kjør dem på nytt når
 Kartverket eller NIBIO har nye data. De trenger Python med `pyogrio`, `pyproj`, `rasterio` og `shapely`.
+
+### Sol, skygge og gangtid
+
+- Solas plass regnes ut på enheten etter Jean Meeus, *Astronomical Algorithms*, kapittel 25, med lysbrytning etter Sæmundsson. Testene
+  sammenligner med [Meteorologisk institutt](https://api.met.no/weatherapi/sunrise/3.0/documentation).
+- Tidene for sol gjelder klar himmel. Småting som ikke er med i terrengmodellen, kan gi noen minutters avvik.
+- Gangtiden følger Naismiths regel: 5 km i timen, pluss én time per 600 høydemeter. Pauser, last og føre er ikke med.
+- Mangler GPX-filen høyder, hentes de fra Kartverket for inntil 300 punkter langs ruten. Har filen høyder, sendes ingenting ved import.
 
 ### Hva trehøydene betyr
 

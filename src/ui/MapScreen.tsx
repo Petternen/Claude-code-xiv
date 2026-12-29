@@ -5,13 +5,15 @@ import { lazy, Suspense, useCallback, useEffect, useRef, useState } from 'react'
 import type { LatLon } from '../geo/projection';
 import { insideNorway } from '../geo/terrain';
 import { TILE_LAYERS } from '../geo/tiles';
-import type { MapPicture } from '../store/db';
+import type { MapPicture, StoredRoute } from '../store/db';
+import { importGpx, isGpx, summary } from '../store/routes';
 import { Icon } from './icons';
 import { openFile, type Imported } from './importPicture';
 import { extent, Library } from './Library';
 import { mapStyle } from './mapStyle';
 import { useMapPictures, useOverlays } from './overlay';
 import { nameNear, recentPlaces, remember, search, type Place } from './places';
+import { useRouteLines } from './routes';
 import { useNotice } from './useNotice';
 
 maplibregl.setWorkerUrl(mapWorker);
@@ -32,9 +34,11 @@ interface Props {
   focus: LatLon | null;
   onPoint: (p: LatLon | null) => void;
   onOpen: (p: LatLon) => void;
+  routes: StoredRoute[];
+  onWalk: (r: StoredRoute) => void;
 }
 
-export function MapScreen({ hidden, focus, onPoint, onOpen }: Props) {
+export function MapScreen({ hidden, focus, onPoint, onOpen, routes, onWalk }: Props) {
   const box = useRef<HTMLDivElement>(null);
   const input = useRef<HTMLInputElement>(null);
   const map = useRef<maplibregl.Map | null>(null);
@@ -51,9 +55,12 @@ export function MapScreen({ hidden, focus, onPoint, onOpen }: Props) {
   const eager = useRef(false);
   const [notice, say] = useNotice(6000);
   const [dialog, setDialog] = useState<Dialog | null>(null);
+  /** A route just added, whose start is the chosen point. */
+  const [start, setStart] = useState<StoredRoute | null>(null);
   const [ready, setReady] = useState<maplibregl.Map | null>(null);
   const pictures = useMapPictures();
   useOverlays(ready, pictures);
+  useRouteLines(ready, routes);
   const watching = useRef<number | null>(null);
   useEffect(() => () => void (watching.current !== null && navigator.geolocation.clearWatch(watching.current)), []);
 
@@ -69,6 +76,7 @@ export function MapScreen({ hidden, focus, onPoint, onOpen }: Props) {
       if (!insideNorway(p.lat, p.lon)) return say('Kartdataene dekker bare Norge.');
       place(p);
       onPoint(p);
+      setStart(null);
       if (then === 'open') onOpen(p);
     },
     [onOpen, onPoint, place, say],
@@ -251,6 +259,7 @@ export function MapScreen({ hidden, focus, onPoint, onOpen }: Props) {
         input.current?.focus();
       } else if (e.key === 'Enter' && !(e.target instanceof HTMLButtonElement)) {
         const visible = point && map.current!.getBounds().contains([point.lon, point.lat]);
+        if (visible && start) return onWalk(start);
         choose(visible ? point : at(map.current!.getCenter()), 'open');
       } else if (e.key === 'Escape') {
         marker.current?.remove();
@@ -267,12 +276,40 @@ export function MapScreen({ hidden, focus, onPoint, onOpen }: Props) {
     };
     addEventListener('keydown', on);
     return () => removeEventListener('keydown', on);
-  }, [hidden, point, choose, onPoint, dialog]);
+  }, [hidden, point, choose, onPoint, dialog, start, onWalk]);
 
   const go = (at: LatLon, side: number) => {
     const w = Math.min(box.current!.clientWidth, box.current!.clientHeight);
     const metres = (side * 1000) / (w * 0.9);
     map.current?.jumpTo({ center: [at.lon, at.lat], zoom: Math.log2((78271.5 * Math.cos((at.lat * Math.PI) / 180)) / metres) });
+  };
+  const showRoute = (r: StoredRoute) => {
+    const [lats, lons] = [r.points.map((p) => p.lat), r.points.map((p) => p.lon)];
+    const low = (v: number[]) => v.reduce((a, b) => Math.min(a, b));
+    const high = (v: number[]) => v.reduce((a, b) => Math.max(a, b));
+    map.current?.fitBounds([low(lons), low(lats), high(lons), high(lats)], { padding: { top: 90, bottom: 130, left: 40, right: 80 }, maxZoom: 15, animate: false });
+  };
+  /** Pictures are placed by hand; a route already knows where it belongs. */
+  const addFile = (f: File) => {
+    if (isGpx(f)) {
+      importGpx(f).then(
+        (r) => {
+          setDialog(null);
+          showRoute(r);
+          // One more key press or tap shows the view from the start.
+          choose({ lat: Math.round(r.points[0].lat * 1e5) / 1e5, lon: Math.round(r.points[0].lon * 1e5) / 1e5 }, 'show');
+          setStart(r);
+          say(`${r.name}: ${summary(r)}.`);
+        },
+        (e: Error) => say(e.message),
+      );
+      return;
+    }
+    const c = map.current!.getCenter();
+    openFile(f).then(
+      (from) => setDialog({ kind: 'place', from, start: point ?? { lat: c.lat, lon: c.lng } }),
+      (e: Error) => say(e.message),
+    );
   };
   const shown = () => {
     const b = map.current!.getBounds();
@@ -280,7 +317,16 @@ export function MapScreen({ hidden, focus, onPoint, onOpen }: Props) {
   };
 
   return (
-    <main className="map-screen" inert={hidden}>
+    <main
+      className="map-screen"
+      inert={hidden}
+      onDragOver={(e) => e.preventDefault()}
+      onDrop={(e) => {
+        e.preventDefault();
+        const f = e.dataTransfer.files[0];
+        if (f && (!dialog || dialog.kind === 'library')) addFile(f);
+      }}
+    >
       <div ref={box} className="map" />
       <div className="cross" aria-hidden="true" />
       <form
@@ -354,8 +400,8 @@ export function MapScreen({ hidden, focus, onPoint, onOpen }: Props) {
               {point.lat.toFixed(4)}° N, {point.lon.toFixed(4)}° Ø
             </p>
           </div>
-          <button className="primary" onClick={() => choose(point, 'open')}>
-            Se utsikten
+          <button className="primary" onClick={() => (start ? onWalk(start) : choose(point, 'open'))}>
+            {start ? 'Start turen' : 'Se utsikten'}
           </button>
         </section>
       ) : dialog ? null : (
@@ -379,12 +425,15 @@ export function MapScreen({ hidden, focus, onPoint, onOpen }: Props) {
           }}
           onPlace={(m) => setDialog({ kind: 'place', from: m, start: extent(m.corners).centre })}
           onTerrain={(m) => setDialog({ kind: 'terrain', map: m })}
-          onFile={(f) => {
-            const c = map.current!.getCenter();
-            openFile(f).then(
-              (from) => setDialog({ kind: 'place', from, start: point ?? { lat: c.lat, lon: c.lng } }),
-              (e: Error) => say(e.message),
-            );
+          onFile={addFile}
+          routes={routes}
+          onShowRoute={(r) => {
+            showRoute(r);
+            if (matchMedia('(max-width: 700px)').matches) setDialog(null);
+          }}
+          onWalk={(r) => {
+            setDialog(null);
+            onWalk(r);
           }}
         />
       )}

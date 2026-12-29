@@ -1,6 +1,7 @@
-/** Everything kept on this device: placed map pictures and downloaded areas. Nothing here is ever uploaded. */
+/** Everything kept on this device: placed map pictures, downloaded areas and walking routes. Nothing here is ever uploaded. */
 import type { Known, TerrainOptions } from '../geo/contours';
 import type { Matrix, Tie } from '../geo/fit';
+import type { GpxRoute, Profile } from '../geo/gpx';
 import type { LatLon } from '../geo/projection';
 import type { Patch } from '../geo/terrain';
 
@@ -43,18 +44,35 @@ export interface StoredPatch extends Omit<Patch, 'heights'> {
   heights: Int16Array;
 }
 
-type Stores = { maps: MapPicture; areas: Area };
+export interface StoredRoute extends GpxRoute {
+  id: string;
+  created: number;
+  /** Metres. */
+  length: number;
+  /** Missing until heights could be fetched, when the file had none. */
+  profile: Profile | null;
+  visible: boolean;
+}
+
+type Stores = { maps: MapPicture; areas: Area; routes: StoredRoute };
 
 let db: Promise<IDBDatabase> | null = null;
 function open(): Promise<IDBDatabase> {
   db ??= new Promise((ok, no) => {
-    const r = indexedDB.open('utsikt', 1);
+    const r = indexedDB.open('utsikt', 2);
     r.onupgradeneeded = () => {
-      r.result.createObjectStore('maps', { keyPath: 'id' });
-      r.result.createObjectStore('areas', { keyPath: 'id' });
+      for (const name of ['maps', 'areas', 'routes']) if (!r.result.objectStoreNames.contains(name)) r.result.createObjectStore(name, { keyPath: 'id' });
     };
-    r.onsuccess = () => ok(r.result);
+    r.onsuccess = () => {
+      // A newer version of the app in another tab must not have to wait for this one.
+      r.result.onversionchange = () => {
+        r.result.close();
+        db = null;
+      };
+      ok(r.result);
+    };
     r.onerror = () => no(r.error);
+    r.onblocked = () => no(new Error('Lukk andre faner med Utsikt, og prøv igjen.'));
   });
   db.catch(() => (db = null));
   return db;

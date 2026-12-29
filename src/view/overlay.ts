@@ -1,6 +1,7 @@
 /** Draws names, the north line, the compass rose and the tree legend on top of a picture. */
 import type { Kind, Label } from '../render/labels';
 import { TREE_SCALE } from '../render/panorama';
+import type { TrailPoint } from '../render/trail';
 
 export interface Layers {
   peaks: boolean;
@@ -10,9 +11,23 @@ export interface Layers {
   north: boolean;
   trees: boolean;
   treeHeights: boolean;
+  /** The sun's way across the sky on the chosen day. */
+  sunPath: boolean;
+  route: boolean;
 }
 
-export const LAYERS: Layers = { peaks: true, water: true, towns: true, huts: true, north: true, trees: true, treeHeights: false };
+export interface SunPath {
+  /** Every few minutes through the day. */
+  points: { az: number; el: number; minutes: number; seen: boolean }[];
+  now: { az: number; el: number };
+}
+
+interface Extras {
+  sunPath: SunPath | null;
+  trails: TrailPoint[][];
+}
+
+export const LAYERS: Layers = { peaks: true, water: true, towns: true, huts: true, north: true, trees: true, treeHeights: false, sunPath: true, route: true };
 
 export interface Frame {
   width: number;
@@ -41,6 +56,7 @@ export interface Placed {
 const KEYS = ['peaks', 'water', 'towns', 'huts'] as const;
 const COLOURS: Record<Kind, string> = { 0: '#ffd9a0', 1: '#8fd6ff', 2: '#ffffff', 3: '#ffa58c' };
 const NORTH = '#ff5a36';
+export const ROUTE = '#0a6cff';
 const INK = 'rgb(22 34 43 / 0.76)';
 const FONT = 'system-ui, sans-serif';
 const BOX = 36;
@@ -208,8 +224,75 @@ function drawLegend(g: CanvasRenderingContext2D, x: number, y: number, s: number
   for (const [m] of TREE_SCALE) g.fillText(m === top ? `${m} m` : String(m), bx + (m / top) * bw, y - h + 44 * s);
 }
 
-export function drawOverlay(g: CanvasRenderingContext2D, f: Frame, labels: Label[], layers: Layers): void {
+/** Joins points into strokes, broken where the line leaves the picture or runs around its back. */
+function strokes(f: Frame, points: { az: number; el: number; gap?: boolean }[], wanted: (i: number) => boolean): Path2D {
+  const path = new Path2D();
+  let last: [number, number] | null = null;
+  points.forEach((q, i) => {
+    const p = f.project(q.az, q.el);
+    const far = !p || Math.abs(p[0]) > 4 * f.width || Math.abs(p[1]) > 4 * f.height;
+    if (last && p && !far && !q.gap && wanted(i) && Math.abs(p[0] - last[0]) < f.width / 2) {
+      path.moveTo(...last);
+      path.lineTo(...p);
+    }
+    last = far ? null : p;
+  });
+  return path;
+}
+
+function drawTrail(g: CanvasRenderingContext2D, f: Frame, points: TrailPoint[]): void {
   const { scale: s } = f;
+  const shown = strokes(f, points, (i) => points[i].seen);
+  const hidden = strokes(f, points, (i) => !points[i].seen);
+  g.lineCap = g.lineJoin = 'round';
+  g.strokeStyle = 'rgb(120 200 255 / 0.55)';
+  g.lineWidth = 2 * s;
+  g.setLineDash([1 * s, 5 * s]);
+  g.stroke(hidden);
+  g.setLineDash([]);
+  g.strokeStyle = '#fff';
+  g.lineWidth = 6 * s;
+  g.stroke(shown);
+  g.strokeStyle = ROUTE;
+  g.lineWidth = 3.5 * s;
+  g.stroke(shown);
+}
+
+function drawSunPath(g: CanvasRenderingContext2D, f: Frame, { points, now }: SunPath): void {
+  const { scale: s } = f;
+  g.lineCap = 'round';
+  g.lineWidth = 2 * s;
+  g.strokeStyle = 'rgb(255 214 90 / 0.95)';
+  g.stroke(strokes(f, points, (i) => points[i].seen));
+  g.strokeStyle = 'rgb(255 214 90 / 0.35)';
+  g.stroke(strokes(f, points, (i) => !points[i].seen && points[i].el > -6));
+  g.textAlign = 'center';
+  g.textBaseline = 'middle';
+  g.font = `600 ${12 * s}px ${FONT}`;
+  for (const q of points) {
+    if (q.minutes % 60 || !q.seen) continue;
+    const p = f.project(q.az, q.el);
+    if (!p || p[1] < f.top) continue;
+    g.fillStyle = INK;
+    g.beginPath();
+    g.roundRect(p[0] - 12 * s, p[1] - 9 * s, 24 * s, 18 * s, 8 * s);
+    g.fill();
+    g.fillStyle = '#ffe08a';
+    g.fillText(String(q.minutes / 60).padStart(2, '0'), p[0], p[1] + s);
+  }
+  const p = f.project(now.az, now.el);
+  if (!p) return;
+  g.strokeStyle = '#ffd65a';
+  g.lineWidth = 2.5 * s;
+  g.beginPath();
+  g.arc(p[0], p[1], 15 * s, 0, 7);
+  g.stroke();
+}
+
+export function drawOverlay(g: CanvasRenderingContext2D, f: Frame, labels: Label[], layers: Layers, extras: Extras): void {
+  const { scale: s } = f;
+  if (layers.sunPath && extras.sunPath) drawSunPath(g, f, extras.sunPath);
+  if (layers.route) for (const t of extras.trails) drawTrail(g, f, t);
   if (layers.north) drawNorthLine(g, f);
   const big = `600 ${14 * s}px ${FONT}`;
   const small = `400 ${12 * s}px ${FONT}`;

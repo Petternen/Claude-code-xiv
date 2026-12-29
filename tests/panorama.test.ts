@@ -3,6 +3,7 @@ import { classifyCover, Cover } from '../src/geo/landcover';
 import { bearing, fromUtm33, toUtm33 } from '../src/geo/projection';
 import { fillAbroad, heightAt, makeLevel, parseElevationTiff, type LevelSpec } from '../src/geo/terrain';
 import { bestDirection, DROP, layoutFor, Panorama, rowAt } from '../src/render/panorama';
+import { trail } from '../src/render/trail';
 
 const WEST = { lat: 61.6, lon: 6.2 }; // Grid north is ~7.7° off here, so direction errors would show.
 const SPECS: LevelSpec[] = [
@@ -139,5 +140,54 @@ describe('data', () => {
     expect(heightAt(sweden, sweden.west + 5000, sweden.north - 5000)).toBe(512);
     expect(await fillAbroad(at(61, 4), tile)).toBe(0);
     expect(fromUtm33(500000, 7000000).lon).toBeCloseTo(15, 6);
+  });
+});
+
+describe('sun and shadow', () => {
+  const [x0, y0] = toUtm33(WEST.lat, WEST.lon);
+  // A ridge 3 km to the south, outside the finest level.
+  const land = scene((_x, y) => (y0 - y > 3000 && y0 - y < 3300 ? 600 : 0));
+  const brightness = (el: number, az = 180) => {
+    const img = new Panorama(land, { sun: { az, el }, trees: false }).overhead(0, 8);
+    return img.reduce((s, v, i) => s + (i % 4 === 3 ? 0 : v), 0) / (8 * 8 * 3);
+  };
+  it('lets a mountain outside the nearest terrain cast its shadow here', () => {
+    // Seen from here the ridge is about 11° high.
+    expect(brightness(9)).toBeLessThan(0.8 * brightness(9, 0));
+    expect(brightness(14)).toBeGreaterThan(0.9 * brightness(14, 0));
+  });
+  it('gets dark when the sun goes down, but never black', () => {
+    expect(brightness(-3)).toBeLessThan(brightness(9, 0));
+    expect(brightness(-20)).toBeLessThan(0.7 * brightness(-3));
+    expect(brightness(-20)).toBeGreaterThan(3);
+  });
+  it('draws the fixed light when no time is chosen', () => {
+    const a = new Panorama(land, { trees: false }).overhead(0, 8);
+    expect(a).toEqual(new Panorama(land, { trees: false, sun: { az: 225, el: 32 } }).overhead(0, 8));
+  });
+  it('knows which parts of a route are behind the ridge', () => {
+    const pano = new Panorama(land, { trees: false });
+    const at = (south: number): [number, number, 0 | 1] => {
+      const p = fromUtm33(x0, y0 - south);
+      return [p.lat, p.lon, 0];
+    };
+    const t = trail(pano, land, [at(500), at(6000)]);
+    const far = (el: number) => 1.1 / Math.tan((-el * Math.PI) / 180);
+    expect(t[0]).toMatchObject({ seen: true, gap: true });
+    expect(far(t[0].el)).toBeGreaterThan(400);
+    expect(t.filter((p) => !p.seen).length).toBeGreaterThan(20);
+    expect(t[t.length - 1].seen).toBe(false);
+    // Once hidden behind the ridge it stays hidden.
+    const last = t.map((p) => p.seen).lastIndexOf(true);
+    expect(t[last].el).toBeGreaterThan(10);
+    expect(t.slice(1).every((p) => !p.gap)).toBe(true);
+  });
+  it('breaks the line at a pause', () => {
+    const p = (d: number, g: 0 | 1): [number, number, 0 | 1] => {
+      const q = fromUtm33(x0 + d, y0);
+      return [q.lat, q.lon, g];
+    };
+    const t = trail(new Panorama(land, { trees: false }), land, [p(100, 0), p(200, 0), p(600, 1), p(700, 0)]);
+    expect(t.filter((q) => q.gap).length).toBe(2);
   });
 });
